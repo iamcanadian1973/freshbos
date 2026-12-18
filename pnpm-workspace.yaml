@@ -27,6 +27,7 @@ minimumReleaseAgeExclude:
   - "@voidzero-dev/vite-plus-win32-x64-msvc@1.11.0"
   - miniflare@5.20261210.1
   - vite-plus@1.11.0
+  - cf@1.2.0
 overrides:
   vite@*: "catalog:"
 skills:
