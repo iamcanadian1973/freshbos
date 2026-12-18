@@ -69,7 +69,7 @@ function localDevVars(mode: string | undefined): {} {
 
 export default defineConfig((ctx) => ({
   worker: {
-    name: "freshbos",
+    name: "freshbos-billing",
     // Custom TanStack Start server entry: it also exports the Durable Object class.
     entrypoint,
     compatibilityDate: "2026-12-01",
@@ -80,8 +80,12 @@ export default defineConfig((ctx) => ({
     env: {
       // `cf dev` runs in development mode without needing a .dev.vars.
       ENVIRONMENT: bindings.text(ctx.mode === "development" ? "development" : "production"),
+      // DFS deployment (HQ task 5822): public address for links in emails and redirects.
+      ...(ctx.mode === "development"
+        ? {}
+        : { APP_URL: bindings.text("https://billing.digitalfusionstudios.com") }),
       FILES: bindings.r2({
-        name: "freshbos-receipts",
+        name: "freshbos-billing",
       }),
       // Cloudflare Email Service (Settings → Email → "Cloudflare Email Service", or EMAIL_PROVIDER=cloudflare).
       // Unused unless that provider is chosen. Sending to any recipient needs the Workers Paid plan and a
