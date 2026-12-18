@@ -4,21 +4,22 @@ Internal deployment record for the Digital Fusion Studios copy of Freshbos (HQ t
 
 ## Facts
 
-| Fact               | Value                                                                                                                                                                 |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Cloudflare account | Kyle's account, id `c116fb7e055d9e33993ced0ceaeb3697`                                                                                                                 |
-| Zone               | `digitalfusionstudios.com` (in the account; confirmed 18 Dec 2026)                                                                                                    |
-| Hostname           | `billing.digitalfusionstudios.com` (Worker Custom Domain)                                                                                                             |
-| Worker             | `freshbos-billing` (`cloudflare.config.ts` `worker.name`)                                                                                                             |
-| Database           | SQLite-backed Durable Object `FreshbosDatabaseDO`, instance `primary`, created by the first deploy                                                                    |
-| R2 bucket          | `freshbos-billing` (binding `FILES`), created empty 18 Dec 2026, location WNAM. Freshbos only                                                                         |
-| Other bindings     | `EMAIL` (send email, unused unless chosen), `AI` (Workers AI, unused unless chosen)                                                                                   |
-| Plain vars         | `ENVIRONMENT=production`, `APP_URL=https://billing.digitalfusionstudios.com`                                                                                          |
-| D1 / KV            | none                                                                                                                                                                  |
-| Auto-deploy        | none: Workers Builds is not connected, so a merge to `main` deploys nothing                                                                                           |
-| First deploy       | 18 Dec 2026 15:52 UTC by Kyle (`pnpm run deploy` from this branch at `fdc4684`), version `d271662e-4b74-4769-8ce7-390173396c4d`                                       |
-| Custom Domain      | attached 18 Dec 2026 by Andrew (`cf_workers.py attach-domain --apply`), id `35bf250dcd44cc1d9a92b7388f30bbed2652e975`; HTTP 200 with a valid certificate at 15:55 UTC |
-| Secret values      | 1Password, vault DFS Agents, item `Freshbos billing` (fields `SETTINGS_ENCRYPTION_KEY`, `SETUP_TOKEN`), made by Kyle                                                  |
+| Fact               | Value                                                                                                                                                                                                                       |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cloudflare account | Kyle's account, id `c116fb7e055d9e33993ced0ceaeb3697`                                                                                                                                                                       |
+| Zone               | `digitalfusionstudios.com` (in the account; confirmed 18 Dec 2026)                                                                                                                                                          |
+| Hostname           | `billing.digitalfusionstudios.com` (Worker Custom Domain)                                                                                                                                                                   |
+| Worker             | `freshbos-billing` (`cloudflare.config.ts` `worker.name`)                                                                                                                                                                   |
+| Database           | SQLite-backed Durable Object `FreshbosDatabaseDO`, instance `primary`, created by the first deploy                                                                                                                          |
+| R2 bucket          | `freshbos-billing` (binding `FILES`), created empty 18 Dec 2026, location WNAM. Freshbos only                                                                                                                               |
+| Other bindings     | `EMAIL` (send email, unused unless chosen), `AI` (Workers AI, unused unless chosen)                                                                                                                                         |
+| Plain vars         | `ENVIRONMENT=production`, `APP_URL=https://billing.digitalfusionstudios.com`                                                                                                                                                |
+| D1 / KV            | none                                                                                                                                                                                                                        |
+| Auto-deploy        | none: Workers Builds is not connected, so a merge to `main` deploys nothing                                                                                                                                                 |
+| First deploy       | 18 Dec 2026 15:52 UTC by Kyle (`pnpm run deploy` from this branch at `fdc4684`), version `d271662e-4b74-4769-8ce7-390173396c4d`                                                                                             |
+| Custom Domain      | attached 18 Dec 2026 by Andrew (`cf_workers.py attach-domain --apply`), id `35bf250dcd44cc1d9a92b7388f30bbed2652e975`; HTTP 200 with a valid certificate at 15:55 UTC                                                       |
+| Secret values      | 1Password, vault DFS Agents, item `Freshbos billing` (fields `SETTINGS_ENCRYPTION_KEY`, `SETUP_TOKEN`), made by Kyle                                                                                                        |
+| Secrets set        | `SETTINGS_ENCRYPTION_KEY` and `SETUP_TOKEN`, 18 Dec 2026 17:33 UTC by Kyle (versions `0c429667-74b0-40aa-8714-6ad2d72642c9`, then `e0c73be6-eff8-455c-8fb8-e00b2cb9c294`, both Secret Change). Site answered 200 afterwards |
 
 ## Secrets (names only)
 
