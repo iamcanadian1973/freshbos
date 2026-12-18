@@ -49,14 +49,22 @@ Then attach the hostname once (Cloudflare makes the DNS record and certificate):
 ```sh
 cf_workers.py attach-domain --hostname billing.digitalfusionstudios.com --worker freshbos-billing          # dry run
 cf_workers.py attach-domain --hostname billing.digitalfusionstudios.com --worker freshbos-billing --apply
-cf_workers.py check --url https://billing.digitalfusionstudios.com
+cf_workers.py check --url https://billing.digitalfusionstudios.com --no-noindex   # live app: noindex is not expected
 ```
 
 `cf_workers.py` is the agency helper (`scripts/cf_workers.py` in dfs-agency). The attach fails if a DNS record named `billing` already exists; that record is Kyle's to look at.
 
 ## Rollback
 
-- **Bad deploy:** `wrangler deployments list --name freshbos-billing`, then `wrangler rollback <version-id> --name freshbos-billing`.
+- **Bad deploy:** wrangler is not in this repository's packages. Use the agency's copy (dfs-agency `cloudflare/previews`, wrangler 4.158.0), after `wrangler whoami` to refresh the login:
+
+  ```sh
+  W="/Users/kylerumble/Digital Fusion Studios/agency/cloudflare/previews/node_modules/.bin/wrangler"
+  "$W" whoami
+  "$W" deployments list --name freshbos-billing
+  "$W" rollback <version-id> --name freshbos-billing
+  ```
+
 - **Take the address down:** `cf_workers.py remove-domain --hostname billing.digitalfusionstudios.com --apply`. This removes the Custom Domain and the DNS record Cloudflare made for it. The attach refuses when a `billing` record exists, so a successful attach means there was no older record to restore.
 - **Remove everything:** remove the domain, then delete the Worker `freshbos-billing` (dashboard, Worker, Settings, Delete) and the bucket `freshbos-billing` (must be empty). Deleting the Worker deletes its database. Download a backup first (Settings, Backups) if any real data was entered.
 - None of these touch any other Worker, bucket or DNS record.
