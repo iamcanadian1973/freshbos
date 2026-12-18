@@ -4,22 +4,25 @@ Internal deployment record for the Digital Fusion Studios copy of Freshbos (HQ t
 
 ## Facts
 
-| Fact               | Value                                                                                              |
-| ------------------ | -------------------------------------------------------------------------------------------------- |
-| Cloudflare account | Kyle's account, id `c116fb7e055d9e33993ced0ceaeb3697`                                              |
-| Zone               | `digitalfusionstudios.com` (in the account; confirmed 18 Dec 2026)                                 |
-| Hostname           | `billing.digitalfusionstudios.com` (Worker Custom Domain)                                          |
-| Worker             | `freshbos-billing` (`cloudflare.config.ts` `worker.name`)                                          |
-| Database           | SQLite-backed Durable Object `FreshbosDatabaseDO`, instance `primary`, created by the first deploy |
-| R2 bucket          | `freshbos-billing` (binding `FILES`), created empty 18 Dec 2026, location WNAM. Freshbos only      |
-| Other bindings     | `EMAIL` (send email, unused unless chosen), `AI` (Workers AI, unused unless chosen)                |
-| Plain vars         | `ENVIRONMENT=production`, `APP_URL=https://billing.digitalfusionstudios.com`                       |
-| D1 / KV            | none                                                                                               |
-| Auto-deploy        | none: Workers Builds is not connected, so a merge to `main` deploys nothing                        |
+| Fact               | Value                                                                                                                                                                 |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cloudflare account | Kyle's account, id `c116fb7e055d9e33993ced0ceaeb3697`                                                                                                                 |
+| Zone               | `digitalfusionstudios.com` (in the account; confirmed 18 Dec 2026)                                                                                                    |
+| Hostname           | `billing.digitalfusionstudios.com` (Worker Custom Domain)                                                                                                             |
+| Worker             | `freshbos-billing` (`cloudflare.config.ts` `worker.name`)                                                                                                             |
+| Database           | SQLite-backed Durable Object `FreshbosDatabaseDO`, instance `primary`, created by the first deploy                                                                    |
+| R2 bucket          | `freshbos-billing` (binding `FILES`), created empty 18 Dec 2026, location WNAM. Freshbos only                                                                         |
+| Other bindings     | `EMAIL` (send email, unused unless chosen), `AI` (Workers AI, unused unless chosen)                                                                                   |
+| Plain vars         | `ENVIRONMENT=production`, `APP_URL=https://billing.digitalfusionstudios.com`                                                                                          |
+| D1 / KV            | none                                                                                                                                                                  |
+| Auto-deploy        | none: Workers Builds is not connected, so a merge to `main` deploys nothing                                                                                           |
+| First deploy       | 18 Dec 2026 15:52 UTC by Kyle (`pnpm run deploy` from this branch at `fdc4684`), version `d271662e-4b74-4769-8ce7-390173396c4d`                                       |
+| Custom Domain      | attached 18 Dec 2026 by Andrew (`cf_workers.py attach-domain --apply`), id `35bf250dcd44cc1d9a92b7388f30bbed2652e975`; HTTP 200 with a valid certificate at 15:55 UTC |
+| Secret values      | 1Password, vault DFS Agents, item `Freshbos billing` (fields `SETTINGS_ENCRYPTION_KEY`, `SETUP_TOKEN`), made by Kyle                                                  |
 
 ## Secrets (names only)
 
-Set in the dashboard by Kyle: Workers & Pages, `freshbos-billing`, Settings, Variables and Secrets.
+Set by Kyle from his Terminal: each value is read from the 1Password item straight into `pnpm exec cf workers secrets update NAME --type secret_text`, never shown. To check the names: dashboard, Workers & Pages, `freshbos-billing`, Settings, Variables and Secrets.
 
 | Name                                                         | Now? | Purpose                                                                                    |
 | ------------------------------------------------------------ | ---- | ------------------------------------------------------------------------------------------ |
@@ -56,3 +59,7 @@ cf_workers.py check --url https://billing.digitalfusionstudios.com
 - **Take the address down:** `cf_workers.py remove-domain --hostname billing.digitalfusionstudios.com --apply`. This removes the Custom Domain and the DNS record Cloudflare made for it. The attach refuses when a `billing` record exists, so a successful attach means there was no older record to restore.
 - **Remove everything:** remove the domain, then delete the Worker `freshbos-billing` (dashboard, Worker, Settings, Delete) and the bucket `freshbos-billing` (must be empty). Deleting the Worker deletes its database. Download a backup first (Settings, Backups) if any real data was entered.
 - None of these touch any other Worker, bucket or DNS record.
+
+## Sign-in left on this Mac
+
+The `cf` CLI sign-in Kyle approved on 18 Dec 2026 has wide scopes (DNS, billing and more). Sign it out when it is no longer needed: `pnpm exec cf auth logout`.
