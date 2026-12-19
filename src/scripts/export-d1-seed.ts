@@ -3,6 +3,7 @@ import path from "node:path";
 import { createDatabase } from "../db/client";
 import { resolveStoredFilePath } from "./lib/stored-files";
 import { getConfig } from "./lib/config";
+import { APP_NAME } from "../shared/app-info";
 
 /**
  * Ordered list of all 39+ Freshbos domain tables so foreign-key parent tables
@@ -159,7 +160,7 @@ async function main() {
   const schemaPath = path.join(outDir, "seed-schema.sql");
   const schemaHeader = [
     "-- =============================================================================",
-    "-- Freshbos Cloudflare Workers (Durable Object SQLite & D1) Schema DDL",
+    `-- ${APP_NAME} Cloudflare Workers (Durable Object SQLite & D1) Schema DDL`,
     `-- Generated at: ${new Date().toISOString()}`,
     "-- =============================================================================",
     "",
@@ -200,7 +201,7 @@ async function main() {
   writeStream.write(
     [
       "-- =============================================================================",
-      "-- Freshbos Cloudflare Workers (Durable Object SQLite & D1) Domain Data Seed",
+      `-- ${APP_NAME} Cloudflare Workers (Durable Object SQLite & D1) Domain Data Seed`,
       `-- Generated at: ${new Date().toISOString()}`,
       `-- Tables exported: ${tablesToExport.length}`,
       "-- =============================================================================",

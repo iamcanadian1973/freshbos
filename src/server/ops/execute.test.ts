@@ -5,6 +5,7 @@ import { ensureAuthTables } from "../services/auth-store";
 import { createMemoryStorage, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
 import { executeOp } from "./execute";
 import type { RequestMeta } from "./types";
+import { APP_NAME } from "../../shared/app-info";
 
 const closers: Array<() => void> = [];
 afterEach(() => {
@@ -63,7 +64,7 @@ describe("executeOp", () => {
       undefined,
       meta("GET", "/api/setup/status"),
     );
-    expect(status).toMatchObject({ ok: true, data: { needsSetup: true, appName: "Freshbos" } });
+    expect(status).toMatchObject({ ok: true, data: { needsSetup: true, appName: APP_NAME } });
 
     const done = await executeOp(deps, "setup.complete", setupInput, meta("POST", "/api/setup"));
     expect(done.ok).toBe(true);

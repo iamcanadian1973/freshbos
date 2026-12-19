@@ -550,7 +550,7 @@ export const portalInvite = defineOp({
     if (!base)
       throw new OpError(
         503,
-        "Set APP_URL first: portal invites link to your Freshbos address, and it isn't known yet.",
+        `Set APP_URL first: portal invites link to your ${APP_NAME} address, and it isn't known yet.`,
       );
     const config = resolveEmailTransportConfig(ctx.db);
     const transport = createEmailTransport(config);

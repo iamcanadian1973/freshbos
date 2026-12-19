@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { apiHandlers, callOp } from "../../../../server/rpc";
+import { APP_NAME } from "../../../../shared/app-info";
 
 const IMPORT_PAGE = "/settings/import";
 
@@ -27,7 +28,7 @@ export const Route = createFileRoute("/api/import/freshbooks/callback")({
           target.searchParams.set(
             "error",
             result.status === 401
-              ? "Sign in to Freshbos, then connect FreshBooks again."
+              ? `Sign in to ${APP_NAME}, then connect FreshBooks again.`
               : result.error,
           );
         const headers = new Headers({ Location: `${target.pathname}${target.search}` });

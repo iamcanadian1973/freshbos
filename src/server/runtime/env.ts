@@ -8,6 +8,7 @@
  */
 import { z } from "zod";
 import type { RuntimeEnv } from "../app-context";
+import { APP_NAME } from "../../shared/app-info";
 
 /** Optional vars and secrets. Bindings (FILES, EMAIL, AI) come from .cloudflare/types (`cf workers types`). */
 export type FreshbosVars = {
@@ -147,7 +148,7 @@ export function loadRuntimeConfig(env: WorkerEnv): RuntimeConfig {
       .map((i) => `  - ${i.path.join(".")}: ${i.message}`)
       .join("\n");
     throw new Error(
-      `Invalid Freshbos configuration (check cloudflare.config.ts env, secrets and .dev.vars):\n${problems}`,
+      `Invalid ${APP_NAME} configuration (check cloudflare.config.ts env, secrets and .dev.vars):\n${problems}`,
     );
   }
   const v = parsed.data;

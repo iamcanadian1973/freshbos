@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createDatabase } from "../db/client";
 import { getConfig } from "./lib/config";
+import { APP_NAME } from "../shared/app-info";
 
 const config = await getConfig();
 const { sqlite } = createDatabase(config.databaseUrl);
@@ -39,7 +40,7 @@ console.log(`Wrote file manifest with ${rows.length} rows to ${outputDir}`);
 
 function renderMarkdown(files: Array<Record<string, unknown>>): string {
   const lines = [
-    "# Freshbos File Manifest",
+    `# ${APP_NAME} File Manifest`,
     "",
     "| Entity | Source ID | File | Media | Status |",
     "| --- | --- | --- | --- | --- |",

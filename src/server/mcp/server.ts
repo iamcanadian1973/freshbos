@@ -5,7 +5,7 @@
  * enforcement and the underlying Freshbos ops all execute in a single Workers RPC round trip.
  */
 import { ZodError } from "zod";
-import { APP_NAME } from "../../shared/app-info";
+import { APP_ID, APP_NAME } from "../../shared/app-info";
 import * as business from "../ops/business";
 import * as expenses from "../ops/domain-expenses";
 import * as reporting from "../ops/domain-reporting";
@@ -16,7 +16,7 @@ import { BLOCKED_GENERIC_RESOURCES, checkApiEndpointPermission } from "../servic
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-03-26", "2024-11-05"]);
-const SERVER_INFO = { name: APP_NAME.toLowerCase(), version: "0.0.1" };
+const SERVER_INFO = { name: APP_ID, version: "0.0.1" };
 
 export const REPORT_TYPES = [
   "profit-loss",
@@ -206,8 +206,7 @@ const TOOLS: ToolDef[] = [
   // Business & Dashboard
   {
     name: "get_business_profile",
-    description:
-      "Get the Freshbos business profile (name, address, base currency, tax info, timezone).",
+    description: `Get the ${APP_NAME} business profile (name, address, base currency, tax info, timezone).`,
     readOnly: true,
     inputSchema: { type: "object", properties: {} },
     staticPermission: { method: "GET", pathname: "/api/business-profile" },
@@ -813,7 +812,7 @@ const TOOLS: ToolDef[] = [
   // Generic Resources (items, taxes, expenseCategories, bills, billVendors, creditNotes, journal entries, etc.)
   {
     name: "list_resources",
-    description: `List records for any Freshbos resource type (e.g. items, taxes, expenseCategories, bills, billVendors, creditNotes, recurringProfiles, retainers, journalEntryAccounts, manualJournalEntries, bankConnections, bankTransactions, otherIncomes).`,
+    description: `List records for any ${APP_NAME} resource type (e.g. items, taxes, expenseCategories, bills, billVendors, creditNotes, recurringProfiles, retainers, journalEntryAccounts, manualJournalEntries, bankConnections, bankTransactions, otherIncomes).`,
     readOnly: true,
     inputSchema: {
       type: "object",
@@ -866,8 +865,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "create_resource",
-    description:
-      "Create a record for any writable Freshbos resource type (e.g. items, taxes, expenseCategories, bills, billVendors, creditNotes, otherIncomes).",
+    description: `Create a record for any writable ${APP_NAME} resource type (e.g. items, taxes, expenseCategories, bills, billVendors, creditNotes, otherIncomes).`,
     readOnly: false,
     inputSchema: {
       type: "object",
@@ -890,7 +888,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "update_resource",
-    description: "Update a record for any writable Freshbos resource type by sourceId.",
+    description: `Update a record for any writable ${APP_NAME} resource type by sourceId.`,
     readOnly: false,
     inputSchema: {
       type: "object",
@@ -918,8 +916,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "delete_resource",
-    description:
-      "Delete a record for a writable Freshbos resource type by sourceId. Requires delete permissions.",
+    description: `Delete a record for a writable ${APP_NAME} resource type by sourceId. Requires delete permissions.`,
     readOnly: false,
     destructive: true,
     inputSchema: {
@@ -962,7 +959,7 @@ const MCP_RESOURCES: McpResourceDef[] = [
   {
     uri: "freshbos://business",
     name: "Business Profile",
-    description: "Current Freshbos business profile, currency, address, and tax configuration.",
+    description: `Current ${APP_NAME} business profile, currency, address, and tax configuration.`,
     mimeType: "application/json",
     permission: { method: "GET", pathname: "/api/business-profile" },
     read: (ctx) => runOp(ctx, business.getProfile),
@@ -978,8 +975,8 @@ const MCP_RESOURCES: McpResourceDef[] = [
   },
   {
     uri: "freshbos://schema/resources",
-    name: "Freshbos Schema Catalog",
-    description: "Supported Freshbos resource names and financial report types.",
+    name: `${APP_NAME} Schema Catalog`,
+    description: `Supported ${APP_NAME} resource names and financial report types.`,
     mimeType: "application/json",
     read: () => ({
       resources: ALLOWED_RESOURCES,
@@ -1069,8 +1066,7 @@ async function handleSingleMessage(ctx: OpContext, msg: unknown): Promise<JsonRp
         resources: {},
       },
       serverInfo: SERVER_INFO,
-      instructions:
-        "Freshbos accounting & invoicing MCP server. Use get_business_profile or get_dashboard_summary for context, list_* / get_* / run_report to inspect data, and create_* / update_* / invoice_action to make changes.",
+      instructions: `${APP_NAME} accounting & invoicing MCP server. Use get_business_profile or get_dashboard_summary for context, list_* / get_* / run_report to inspect data, and create_* / update_* / invoice_action to make changes.`,
     });
   }
 
