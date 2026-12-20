@@ -7,9 +7,7 @@
  * statement limit. It parses the file into rows (rejecting anything it doesn't understand before
  * the target is touched) and sends them to /api/admin/restore, which binds them as parameters.
  */
-import { APP_NAME } from "../../shared/app-info";
-
-import { FEEDBACK_URL } from "../../shared/app-info";
+import { APP_NAME, FEEDBACK_URL } from "../../shared/app-info";
 
 /**
  * Not backed up, cleared by a restore (in this order, for foreign keys): Better Auth sessions and

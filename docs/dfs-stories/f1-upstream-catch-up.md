@@ -3,14 +3,14 @@ title: "F1: catch our Freshbos fork up with upstream main"
 type: chore
 ticket: "HQ-5970"
 created: "2026-12-20"
-status: in-progress
+status: built
 baseline_revision: "7891a6db1d350b14d8fb65bff74362c95504d10b"
 route: oneshot
 route_source: auto
 risk: medium
-review: ""
-review_source: ""
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context:
   - "docs/deploy-billing.md"
@@ -60,16 +60,16 @@ Rule for every conflict: his structure wins; our one-line DFS edits are re-appli
 
 ## Verification
 
-| REQ   | Check                                                                                                                                           | Expected                           |
-| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| REQ-1 | `git merge-base --is-ancestor 861fa5da HEAD && git merge-base --is-ancestor 30e6baad HEAD`                                                      | exit 0                             |
-| REQ-2 | `git diff --name-only upstream/main HEAD`                                                                                                       | exactly the listed set             |
-| REQ-3 | `pnpm run check`, `pnpm test`, `pnpm run build`, `pnpm run size`, smoke against `cf dev` and `vite preview`, `pnpm run e2e`                     | all pass                           |
-| REQ-4 | local dev with no DSN: page HTML has no `freshbos-error-tracking` meta; `src/client/lib/error-tracking.test.ts` passes; headless Settings check | no "Error tracking (Sentry) is on" |
-| REQ-5 | `grep -rE "spotlight                                                                                                                            | 8969                               | tunnel" dist/`; `pnpm test src/shared/error-scrub.test.ts` | no hits; pass |
-| REQ-6 | `git diff upstream/main HEAD -- cloudflare.config.ts`; dry-run output                                                                           | names and APP_URL as listed        |
-| REQ-7 | `grep APP_NAME` in the 7 resolved files; PR #2 tests in `pnpm test`                                                                             | present; pass                      |
-| REQ-8 | read both docs against README and config                                                                                                        | current                            |
+| REQ   | Check                                                                                                                                               | Expected                                                                                                                                 |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| REQ-1 | `git merge-base --is-ancestor 861fa5da HEAD && git merge-base --is-ancestor 30e6baad HEAD`                                                          | exit 0                                                                                                                                   |
+| REQ-2 | `git diff --name-only upstream/main HEAD`                                                                                                           | exactly the listed set                                                                                                                   |
+| REQ-3 | `pnpm run check`, `pnpm test`, `pnpm run build`, `pnpm run size`, smoke against `cf dev` and `vite preview`, `pnpm run e2e`                         | all pass                                                                                                                                 |
+| REQ-4 | local dev with no DSN: page HTML has no `freshbos-error-tracking` meta; `src/client/lib/error-tracking.test.ts` passes; headless Settings check     | no "Error tracking (Sentry) is on"                                                                                                       |
+| REQ-5 | `grep -rn -i -e spotlight -e 'tunnel:' src` and the same on `.cloudflare/output` after `pnpm run build`; `pnpm test src/shared/error-scrub.test.ts` | no hits in `src`; in the build, hits only inside the Sentry SDK's own code (it reads a `spotlight` or `tunnel` option nobody sets); pass |
+| REQ-6 | `git diff upstream/main HEAD -- cloudflare.config.ts`; dry-run output                                                                               | names and APP_URL as listed                                                                                                              |
+| REQ-7 | `grep APP_NAME` in the 7 resolved files; PR #2 tests in `pnpm test`                                                                                 | present; pass                                                                                                                            |
+| REQ-8 | read both docs against README and config                                                                                                            | current                                                                                                                                  |
 
 ## Implementation Notes
 
@@ -82,3 +82,21 @@ Oneshot: our own written lines are conflict resolution plus two doc updates, wel
 - Docs: `docs/deploy-billing.md` gains the new bindings (`ASSETS`, `FreshbosDirectoryDO`), `BACKUP_TOKEN` and `SENTRY_DSN` rows, and a "Catching up with upstream Freshbos" section. `docs/business-summary.md` gains the upstream features (agreements, PayPal, several businesses, webhooks, off-site backups, Sentry).
 - Not done (deferred, fork rule): upstream added many new messages that type "Freshbos"; they show as Freshbos, not FusionBooks, until a follow-up moves them to `APP_NAME`.
 - Local env note: this shell exports a `GIT_CONFIG_COUNT` that breaks `git ls-files` inside the name check; run it with `env -u GIT_CONFIG_COUNT`.
+- The e2e suite (new from upstream) typed the shown name in `e2e/global.setup.ts` (first-run heading) and `e2e/update-banner.spec.ts` (5 lines); both now read `APP_NAME`. Before this, global setup failed and none of the 155 specs ran.
+- `src/scripts/lib/backup-file.ts`: the automatic merge left our `APP_NAME` import and upstream's new `FEEDBACK_URL` import as two lines from the same module; combined.
+- REQ-4 was also checked with a temporary Playwright spec (never committed): as owner on `/settings`, no `freshbos-error-tracking` meta, no "Error tracking (Sentry) is on", no "Send test error". It passed with the full e2e run. Its fail side (with a DSN) is covered by `src/server/observability/sentry.test.ts` and `src/client/lib/error-tracking.test.ts`, not by the temporary spec.
+
+## Review Triage Log
+
+Quick lens, one reviewer subagent, on `2aa1b745` plus the uncommitted e2e fixes. 0 false, 0 maybe-false (one side note below).
+
+- high, patch: e2e global setup waits for "Welcome to Freshbos" (REQ-3). Fixed (Implementation Notes).
+- high, patch: `e2e/update-banner.spec.ts` types the name 5 times (REQ-3). Fixed.
+- medium, patch: e2e fixes were uncommitted, so not in the candidate, and not listed under REQ-2. Committed, listed, new candidate declared.
+- medium, patch: REQ-5 check matched upstream's FreshBooks import help text ("https tunnel") and its `|` broke the table. Narrowed and rewritten.
+- medium, patch: `docs/deploy-billing.md` Rollback did not say that going back past a database update takes a Worker rollback plus a restore point. Added, with a backup-first line.
+- low, patch: the "files that differ" list missed the adapted tests and the `// DFS:` line. Rewritten.
+- low, patch: new settings (update check and banner, `STRIPE_PUBLISHABLE_KEY`, Sentry rates) missing from our docs. Added a row and a banner note.
+- low, patch: `docs/business-summary.md` said "merged" under "Not built yet" and its DFS-changes line was short. Reworded.
+- low, patch: duplicate import in `src/scripts/lib/backup-file.ts`. Combined.
+- side note, deferred: the reviewer suspected Cloudflare may refuse a Worker rollback across the new Durable Object class. Not shown either way; upstream's `docs/updating.md` says rolling back past that update works. What would settle it: Cloudflare's rollback rules for `exports.durableObject` classes.

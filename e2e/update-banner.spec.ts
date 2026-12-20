@@ -1,6 +1,7 @@
 import { expectNoSeriousViolations } from "./axe-helpers";
 import { expect, test } from "./helpers";
 import type { Page } from "@playwright/test";
+import { APP_NAME } from "../src/shared/app-info";
 
 /**
  * The update banner (src/client/components/UpdateBanner.tsx): one Update button that opens the two
@@ -15,7 +16,8 @@ const links = {
 const howToUpdateUrl = "https://github.com/wesbos/freshbos/blob/main/docs/updating.md";
 
 // The off-site backup and access review banners share the class.
-const updateBanner = (page: Page) => page.locator(".update-banner", { hasText: /Freshbos \d/ });
+const updateBanner = (page: Page) =>
+  page.locator(".update-banner", { hasText: new RegExp(`${APP_NAME} \\d`) });
 
 async function fakeUpdate(page: Page, overrides: Record<string, unknown> = {}) {
   await page.route("**/api/system/update", (route) =>
@@ -44,14 +46,14 @@ test("the update banner has one Update button, which opens the two steps on GitH
   await fakeUpdate(page);
   await page.goto("/");
   const banner = updateBanner(page);
-  await expect(banner).toContainText("Freshbos 0.8.8 is ready.");
+  await expect(banner).toContainText(`${APP_NAME} 0.8.8 is ready.`);
   await expect(banner).not.toContainText(/pull request|0\.8\.7/i);
   await expect(banner.getByRole("button", { name: "Update" })).toHaveCount(1);
   await expect(banner.getByRole("link")).toHaveText(["What's new"]);
 
   const update = banner.getByRole("button", { name: "Update" });
   await update.click();
-  const panel = page.getByRole("dialog", { name: "Update Freshbos" });
+  const panel = page.getByRole("dialog", { name: `Update ${APP_NAME}` });
   await expect(panel).toContainText("You have 0.8.7. The new version is 0.8.8.");
   const ready = panel.getByRole("link", { name: "Get the update ready" });
   await expect(ready).toHaveAttribute("href", links.runWorkflow);
@@ -107,13 +109,13 @@ test("dismissing the update banner hides it until the next release", async ({ pa
     },
   });
   await page.reload();
-  await expect(banner).toContainText("Freshbos 0.8.9 is ready.");
+  await expect(banner).toContainText(`${APP_NAME} 0.8.9 is ready.`);
 });
 
 test("a release with a security fix says so in the banner", async ({ page }) => {
   await fakeUpdate(page, { security: true });
   await page.goto("/");
   await expect(page.locator(".update-banner-security")).toContainText(
-    "Security update: Freshbos 0.8.8 is ready.",
+    `Security update: ${APP_NAME} 0.8.8 is ready.`,
   );
 });

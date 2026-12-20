@@ -25,16 +25,17 @@ Internal deployment record for the Digital Fusion Studios copy of Freshbos (HQ t
 
 Set by Kyle from his Terminal: each value is read from the 1Password item straight into `pnpm exec cf workers secrets update NAME --type secret_text`, never shown. To check the names: dashboard, Workers & Pages, `freshbos-billing`, Settings, Variables and Secrets.
 
-| Name                                                         | Now? | Purpose                                                                                                      |
-| ------------------------------------------------------------ | ---- | ------------------------------------------------------------------------------------------------------------ |
-| `SETTINGS_ENCRYPTION_KEY`                                    | Yes  | Encrypts secrets saved in Settings. Keep a copy in 1Password: a restore needs the same key                   |
-| `SETUP_TOKEN`                                                | Yes  | Proves the owner on the first-run setup page and `/recovery`                                                 |
-| `EMAIL_API_KEY`, `SMTP_*`                                    | No   | Email. Off on purpose: no sends until Kyle decides                                                           |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`                 | No   | Online payments                                                                                              |
-| `PLAID_CLIENT_ID`, `PLAID_SECRET`, `FRESHBOS_ENCRYPTION_KEY` | No   | Bank feeds                                                                                                   |
-| `ADMIN_SEED_TOKEN`                                           | No   | Enables `/api/admin/*` (import, backup); leave unset when not in use                                         |
-| `BACKUP_TOKEN`                                               | No   | Only for `pnpm run backup` (export), cannot restore                                                          |
-| `SENTRY_DSN`                                                 | No   | Error tracking (added upstream, HQ 5970). Off until Kyle adds it (plan story K, after F1 to F3 are deployed) |
+| Name                                                         | Now? | Purpose                                                                                                                                                                                                 |
+| ------------------------------------------------------------ | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SETTINGS_ENCRYPTION_KEY`                                    | Yes  | Encrypts secrets saved in Settings. Keep a copy in 1Password: a restore needs the same key                                                                                                              |
+| `SETUP_TOKEN`                                                | Yes  | Proves the owner on the first-run setup page and `/recovery`                                                                                                                                            |
+| `EMAIL_API_KEY`, `SMTP_*`                                    | No   | Email. Off on purpose: no sends until Kyle decides                                                                                                                                                      |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`                 | No   | Online payments                                                                                                                                                                                         |
+| `PLAID_CLIENT_ID`, `PLAID_SECRET`, `FRESHBOS_ENCRYPTION_KEY` | No   | Bank feeds                                                                                                                                                                                              |
+| `ADMIN_SEED_TOKEN`                                           | No   | Enables `/api/admin/*` (import, backup); leave unset when not in use                                                                                                                                    |
+| `BACKUP_TOKEN`                                               | No   | Only for `pnpm run backup` (export), cannot restore                                                                                                                                                     |
+| `SENTRY_DSN`                                                 | No   | Error tracking (added upstream, HQ 5970). Off until Kyle adds it (plan story K, after F1 to F3 are deployed)                                                                                            |
+| Other optional settings                                      | No   | Everything else in [configuration.md](configuration.md#environment-variables-and-secrets), for example `STRIPE_PUBLISHABLE_KEY`, `SENTRY_SAMPLE_RATE`, `FRESHBOS_REPOSITORY` and `UPDATE_CHECK` (below) |
 
 ## Deploy
 
@@ -58,6 +59,7 @@ cf_workers.py check --url https://billing.digitalfusionstudios.com --no-noindex 
 
 ## Rollback
 
+- **After a deploy that updates the database** (the first deploy after the upstream catch-up runs many database updates and starts `FreshbosDirectoryDO`): going back takes two steps, in this order. Roll the Worker back (below), then restore the database to the restore point saved before the update (Settings, Backups). See [updating.md](updating.md) ("Going back to an older version"). Download a backup (Settings, Backups) before that deploy.
 - **Bad deploy:** wrangler is not in this repository's packages. Use the agency's copy (dfs-agency `cloudflare/previews`, wrangler 4.158.0), after `wrangler whoami` to refresh the login:
 
   ```sh
@@ -80,7 +82,8 @@ The `cf` CLI sign-in Kyle approved on 18 Dec 2026 has wide scopes (DNS, billing 
 `upstream` is `https://github.com/wesbos/freshbos`. Bring his `main` in with a merge on a branch and a PR, never a rebase: `git fetch upstream && git merge upstream/main`. Merging the PR changes nothing live; Kyle deploys as usual.
 
 - Last catch-up: HQ 5970, his `main` at `89269ce9cdedcffd4e68aba35d3cca37fcfc006d` (20 Dec 2026, version 0.8.8).
-- Files that differ from his on purpose: `cloudflare.config.ts` (Worker and bucket names, `APP_URL`), `package.json`, `pnpm-lock.yaml` and `pnpm-workspace.yaml` (our `cf` 1.2.0), `AGENTS.md` (business summary link), this file, `docs/business-summary.md`, `docs/dfs-stories/`, and the FusionBooks name: `src/shared/app-info.ts` plus the messages that read `APP_NAME` (PR #2).
+- Files that differ from his on purpose: `cloudflare.config.ts` (Worker and bucket names, `APP_URL`), `package.json`, `pnpm-lock.yaml` and `pnpm-workspace.yaml` (our `cf` 1.2.0), `AGENTS.md` (business summary link), this file, `docs/business-summary.md`, `docs/dfs-stories/`, the FusionBooks name (`src/shared/app-info.ts` plus the messages and tests that read `APP_NAME`, PR #2 and HQ 5970), and one fork-only test line marked `// DFS:` in `src/server/ops/system.test.ts`. `git diff --name-only upstream/main HEAD` lists them all.
 - Expect conflicts where his new code rewrites a message we changed to `APP_NAME`. Take his code and put `APP_NAME` back in that message.
 - His new messages still say "Freshbos" until someone moves them to `APP_NAME`; the catch-up does not.
 - The "Update Freshbos" workflow in `.github/workflows/` would do this weekly, but GitHub Actions has not run on this fork.
+- The app checks upstream releases once a day and shows owners an update banner. Its Update button links to this fork's update pull request and workflow (the build reads `git remote get-url origin`), which don't exist here. Updates still come through this merge and Kyle's deploy. `UPDATE_CHECK=off` turns the check off; not set today.

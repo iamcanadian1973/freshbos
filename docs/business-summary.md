@@ -48,9 +48,10 @@ All come from upstream Freshbos. Source: [README](../README.md#features) and the
 - AI assistants connect over MCP ([mcp.md](mcp.md)); webhooks for Zapier, Make and n8n ([webhooks.md](webhooks.md)).
 - Import from FreshBooks ([importing-from-freshbooks.md](importing-from-freshbooks.md)).
 - Backups and restore points (Settings, Backups) ([updating.md](updating.md)), and optional off-site backups ([offsite-backups.md](offsite-backups.md)).
+- Update banner: owners see when upstream has a new release (a daily check; `UPDATE_CHECK=off` stops it).
 - Optional error tracking with Sentry, off unless `SENTRY_DSN` is set ([configuration.md](configuration.md#error-tracking-sentry)).
 
-DFS changes on top of upstream: the FusionBooks name (PR #2) and the DFS deployment record (PR #1).
+DFS changes on top of upstream: the DFS deployment record and the `cf` 1.2.0 pin (PR #1), the FusionBooks name (PR #2), this summary (PR #3), and the upstream catch-up (HQ 5970). The full list is in [deploy-billing.md](deploy-billing.md#catching-up-with-upstream-freshbos).
 
 Built but not switched on in our deployment: email, Stripe, PayPal, bank feeds (Plaid), Sentry, off-site backups and admin import/backup routes are not set up. Source: [deploy-billing.md](deploy-billing.md#secrets-names-only).
 
@@ -58,7 +59,7 @@ Built but not switched on in our deployment: email, Stripe, PayPal, bank feeds (
 
 Planned, all developer tools, not features (HQ project 52, Kyle's yes on 18 Dec 2026, HQ 5965):
 
-- Catch our copy up with upstream's latest `main` (HQ 5970): merged into `main` by this change; live after Kyle's next deploy.
+- Catch our copy up with upstream's latest `main` (HQ 5970): pull request open; live after it merges and Kyle deploys.
 - Sentry error reporting in development (HQ 5971).
 - A name check for the Sentry error scrub (HQ 5972).
 - A live Sentry check, waiting on Kyle's Sentry sign-up (HQ 5976).
