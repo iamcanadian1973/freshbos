@@ -1,5 +1,7 @@
 # Notes for AI agents
 
+**Read first:** [docs/business-summary.md](docs/business-summary.md), what FusionBooks is, who uses it, how money comes in, and what is built. Update it in the same PR when a feature, plan, price or payment changes.
+
 You're probably here because someone asked you to install Freshbos for them. Thanks for helping.
 
 ## Install
