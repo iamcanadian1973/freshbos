@@ -5,6 +5,8 @@
 import { z } from "zod";
 import type { AuthInfo } from "../app-context";
 import type { ResourceActor } from "../repositories/resources";
+import { checkApiEndpointPermission } from "../../shared/api-permissions";
+import { invalidDateMessage, isRealIsoDay } from "../../shared/iso-date";
 import { OpError } from "./types";
 import type { OpContext } from "./types";
 
@@ -14,6 +16,27 @@ export type JsonObject = z.infer<typeof JsonObject>;
 
 /** A path segment such as a source ID or resource name. */
 export const PathId = z.string().min(1).max(300);
+
+/**
+ * A YYYY-MM-DD date that exists on the calendar: 2026-02-30 is refused ("isn't a real date")
+ * instead of rolling over to March 2. Every API date field uses this.
+ */
+export function isoDateField(message = "Dates must be YYYY-MM-DD") {
+  return z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, message)
+    .refine(isRealIsoDay, { error: (iss) => invalidDateMessage(String(iss.input)) });
+}
+
+/**
+ * A 0/1 or true/false flag. Forms and older clients send SQLite's 0/1 for booleans (the inline
+ * New Expense panel sends `billable: 0`), so flags accept both and come out as booleans.
+ */
+export const FlagField = z.preprocess(
+  (v) => (v === 0 || v === "0" ? false : v === 1 || v === "1" ? true : v),
+  z.boolean(),
+);
 
 /** The signed-in member. "session" ops always have one; this narrows the type. */
 export function sessionOf(ctx: OpContext): AuthInfo {
@@ -25,6 +48,28 @@ export function sessionOf(ctx: OpContext): AuthInfo {
 export function actorOf(ctx: OpContext): ResourceActor {
   const auth = sessionOf(ctx);
   return { userSourceId: auth.userSourceId, name: auth.member.fullName || auth.member.email };
+}
+
+/**
+ * Role check for something an op does beyond what its URL says: the URL's own permission was
+ * checked before the op ran, but some writes touch another record type or are a delete in disguise.
+ */
+export function requirePermission(ctx: OpContext, method: string, path: string): void {
+  const perms = ctx.session?.member.permissions;
+  if (!perms) throw new OpError(401, "unauthorized");
+  const check = checkApiEndpointPermission(method, path, perms);
+  if (!check.allowed) throw new OpError(403, check.reason || "Access denied for your role");
+}
+
+/**
+ * Whether the signed-in member could read `path` themselves: aggregates (the dashboard) carry a
+ * figure only when the member's modules open its source, so they never show what those routes
+ * refuse. No session (the app's own background work) reads everything.
+ */
+export function mayRead(ctx: OpContext, path: string): boolean {
+  const perms = ctx.session?.member.permissions;
+  if (!perms) return true;
+  return checkApiEndpointPermission("GET", path, perms).allowed;
 }
 
 /** HTTP status carried by a repository error (404/409), else 400. */
@@ -42,7 +87,13 @@ export async function asClientError<T>(fn: () => T | Promise<T>): Promise<T> {
     return await fn();
   } catch (err) {
     if (err instanceof OpError) throw err;
-    throw new OpError(clientErrorStatus(err), err instanceof Error ? err.message : String(err));
+    // A repository error may carry `details` for the client (e.g. the original of a duplicate bill).
+    const details = (err as { details?: unknown } | null)?.details;
+    throw new OpError(
+      clientErrorStatus(err),
+      err instanceof Error ? err.message : String(err),
+      isRecord(details) ? details : undefined,
+    );
   }
 }
 

@@ -1,0 +1,286 @@
+import { asOfPreset, rangePreset } from "../src/shared/report-presets";
+import { api, create, createClient, createInvoice, expect, test, today, uniq } from "./helpers";
+
+test("Profitability Details shows one project from ?project=, and its rows open their records", async ({
+  page,
+}) => {
+  const client = await createClient(page);
+  const mine = await create(page, "projects", {
+    title: uniq("Website"),
+    clientSourceId: client.sourceId,
+  });
+  const other = await create(page, "projects", {
+    title: uniq("Brochure"),
+    clientSourceId: client.sourceId,
+  });
+  const vendor = uniq("Example Shop");
+  const expense = await create(page, "expenses", {
+    vendor,
+    amount: 12,
+    date: today(),
+    projectSourceId: mine.sourceId,
+  });
+  await create(page, "expenses", {
+    vendor: uniq("Other Shop"),
+    amount: 7,
+    date: today(),
+    projectSourceId: other.sourceId,
+  });
+
+  await page.goto(`/reports/profitability-details?project=${mine.sourceId}`);
+  const main = page.getByRole("main");
+  await expect(main).toContainText(mine.title);
+  await expect(main).not.toContainText(other.title);
+  await expect(page.getByRole("button", { name: "Show all projects" })).toBeVisible();
+
+  // The expense row's amount (the Expenses column) opens the expense.
+  await main.getByRole("row").filter({ hasText: vendor }).getByRole("cell").nth(4).click();
+  await expect(page).toHaveURL(new RegExp(`/expenses/${expense.sourceId}`));
+});
+
+test("a report cell looks like a link only when it opens something", async ({ page }) => {
+  const client = await createClient(page);
+  await createInvoice(page, client.sourceId, 100, { createDate: today(), dueDate: today() });
+
+  await page.goto(`/reports/accounts-aging?asOf=${today()}`);
+  const row = page.getByRole("main").getByRole("row").filter({ hasText: client.organization });
+  // Current (not due yet) has no invoice-list filter of its own, so it opens nothing (#967).
+  const current = row.getByRole("cell").nth(1);
+  await expect(current).toContainText("100");
+  await expect(current).toHaveCSS("cursor", "default");
+  const total = row.getByRole("cell").last();
+  await expect(total).toHaveCSS("cursor", "pointer");
+});
+
+// #967: Group By Outstanding ages by issue date, and a client's amounts open its invoices.
+test("Accounts Aging groups by Outstanding, and its amounts open the client's invoices", async ({
+  page,
+}) => {
+  const client = await createClient(page);
+  await createInvoice(page, client.sourceId, 100, { createDate: today(), dueDate: today() });
+
+  await page.goto("/reports/accounts-aging");
+  await page.getByRole("button", { name: "Report Settings" }).click();
+  const drawer = page.getByRole("dialog", { name: "Report Settings" });
+  await drawer.getByLabel("Group By").selectOption({ label: "Outstanding" });
+  await drawer.getByRole("button", { name: "Apply" }).click();
+  await expect(page).toHaveURL(/groupBy=outstanding/);
+  const main = page.getByRole("main");
+  await expect(main.getByRole("columnheader", { name: "0–30" })).toBeVisible();
+  await expect(main.getByRole("columnheader", { name: "Current" })).toHaveCount(0);
+
+  const row = main.getByRole("row").filter({ hasText: client.organization });
+  await row.getByRole("cell").nth(1).click();
+  // The router writes a number-like id quoted (client=%223%22).
+  await expect(page).toHaveURL(new RegExp(`/invoices\\?.*client=(%22)?${client.sourceId}(%22)?&`));
+  await expect(page).toHaveURL(/bucket=outstanding/);
+  await expect(page.getByRole("main")).toContainText(client.organization);
+});
+
+// #962: FreshBooks' date presets, kept by name in the URL, on range and As Of reports.
+test("report date presets: Last Month and End of Last Month", async ({ page }) => {
+  const lastMonth = rangePreset("lastMonth", today())!;
+  await page.goto("/reports/invoice-details");
+  await page.getByRole("button", { name: "Report Settings" }).click();
+  const drawer = page.getByRole("dialog", { name: "Report Settings" });
+  await expect(drawer.getByLabel("Currency")).toBeVisible();
+  await drawer.getByLabel("Date Range").selectOption({ label: "Last Month" });
+  const ran = page.waitForRequest((r) =>
+    r.url().includes(`/api/reports/invoice-details?start=${lastMonth.start}&end=${lastMonth.end}`),
+  );
+  await drawer.getByRole("button", { name: "Apply" }).click();
+  await ran;
+  await expect(page).toHaveURL(/preset=lastMonth/);
+  // A reload keeps it (a saved link stays "last month").
+  const again = page.waitForRequest((r) => r.url().includes(`start=${lastMonth.start}`));
+  await page.reload();
+  await again;
+
+  const endOfLastMonth = asOfPreset("endOfLastMonth", today())!;
+  await page.goto("/reports/accounts-aging");
+  await page.getByRole("button", { name: "Report Settings" }).click();
+  await drawer.getByLabel("As of").selectOption({ label: "End of Last Month" });
+  const aged = page.waitForRequest((r) =>
+    r.url().includes(`/api/reports/accounts-aging?asOf=${endOfLastMonth}`),
+  );
+  await drawer.getByRole("button", { name: "Apply" }).click();
+  await aged;
+  await expect(page).toHaveURL(/preset=endOfLastMonth/);
+
+  // The Audit Log ignores the currency, so it doesn't offer one.
+  await page.goto("/reports/audit-log");
+  await page.getByRole("button", { name: "Report Settings" }).click();
+  await expect(drawer.getByLabel("Date Range")).toBeVisible();
+  await expect(drawer.getByLabel("Currency")).toHaveCount(0);
+});
+
+// #962: headers sort the rows (totals stay last); #963: the Summary figures show above the table.
+test("report headers sort the rows, and the summary shows", async ({ page }) => {
+  const names = ["Small", "Large", "Medium"].map((n) => uniq(`Sort ${n}`));
+  const amounts = [7, 300, 50];
+  for (const [i, name] of names.entries()) {
+    const client = await createClient(page, name);
+    await createInvoice(page, client.sourceId, amounts[i], {
+      createDate: today(),
+      dueDate: today(),
+    });
+  }
+  await page.goto("/reports/accounts-aging");
+  await expect(page.getByRole("region", { name: "Summary" })).toBeVisible();
+
+  await page.goto("/reports/revenue-by-client");
+  const main = page.getByRole("main");
+  for (const name of names) await expect(main).toContainText(name);
+  const order = async () => {
+    const text = (await main.getByRole("row").allInnerTexts()).join("\n");
+    return names.map((n) => text.indexOf(n));
+  };
+  const header = main.getByRole("columnheader", { name: "Total" });
+  await header.getByRole("button").click();
+  await expect(page).toHaveURL(/sort=amount&order=asc/);
+  await expect(header).toHaveAttribute("aria-sort", "ascending");
+  // Smallest first: Small, Medium, Large.
+  await expect
+    .poll(async () => {
+      const [small, large, medium] = await order();
+      return small < medium && medium < large;
+    })
+    .toBe(true);
+  await header.getByRole("button").click();
+  await expect(header).toHaveAttribute("aria-sort", "descending");
+  await expect
+    .poll(async () => {
+      const [small, large, medium] = await order();
+      return large < medium && medium < small;
+    })
+    .toBe(true);
+  // The total row stays at the bottom.
+  await expect(main.getByRole("row").last()).toContainText("Total");
+});
+
+// #962: More Actions → Send… emails the report as a PDF or CSV.
+test("send a report by email as a CSV", async ({ page }) => {
+  const to = `report-${Math.random().toString(36).slice(2, 10)}@example.com`;
+  await page.goto("/reports/invoice-details?preset=thisMonth");
+  await page.getByRole("button", { name: "More Actions" }).click();
+  await page.getByRole("button", { name: "Send…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Send Invoice Details" });
+  await dialog.getByLabel("To", { exact: true }).fill(to);
+  await dialog.getByLabel("CSV (Excel)").check();
+  await dialog.getByRole("button", { name: "Send Report" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText(`Invoice Details sent to ${to}`)).toBeVisible();
+
+  const { data: emails } = await api(
+    page,
+    "GET",
+    "/api/emails?entityType=report&entitySourceId=invoice-details",
+  );
+  const sent = emails.find((e: { toEmail: string }) => e.toEmail === to);
+  expect(sent).toMatchObject({ status: "sent" });
+  const thisMonth = rangePreset("thisMonth", today())!;
+  expect(sent.rawJson.file_attachments[0].filename).toMatch(
+    new RegExp(`Invoice Details for ${thisMonth.start} to ${thisMonth.end}\\.csv$`),
+  );
+});
+
+// #972: Recurring Revenue Details looks ahead from today, for the clients chosen.
+test("Recurring Revenue Details: This Year (From Today) for one client", async ({ page }) => {
+  const mine = await createClient(page, uniq("Recurring Client"));
+  const other = await createClient(page, uniq("Other Recurring Client"));
+  for (const c of [mine, other])
+    await create(page, "recurringProfiles", {
+      clientSourceId: c.sourceId,
+      frequency: "m",
+      currencyCode: "USD",
+      nextDate: today(1),
+      lines: [{ name: "Hosting", qty: 1, unitCost: 100 }],
+    });
+  const range = rangePreset("thisYearFromToday", today())!;
+
+  await page.goto("/reports/recurring-revenue-details");
+  await page.getByRole("button", { name: "Report Settings" }).click();
+  const drawer = page.getByRole("dialog", { name: "Report Settings" });
+  await drawer.getByLabel("Date Range").selectOption({ label: "This Year (From Today)" });
+  await drawer.getByRole("combobox", { name: "Choose clients" }).click();
+  await drawer.getByRole("combobox", { name: /search/i }).fill(mine.organization);
+  await drawer.getByRole("option", { name: new RegExp(mine.organization) }).click();
+  await expect(drawer.getByRole("list", { name: "Chosen clients" })).toContainText(
+    mine.organization,
+  );
+  const ran = page.waitForRequest(
+    (r) =>
+      r.url().includes(`/api/reports/recurring-revenue-details?start=${range.start}`) &&
+      r.url().includes(`clients=${mine.sourceId}`),
+  );
+  await drawer.getByRole("button", { name: "Apply" }).click();
+  await ran;
+  await expect(page).toHaveURL(/preset=thisYearFromToday/);
+  const main = page.getByRole("main");
+  await expect(main).toContainText(mine.organization);
+  await expect(main).not.toContainText(other.organization);
+  // The template's row opens the template.
+  await main
+    .getByRole("row")
+    .filter({ hasText: mine.organization })
+    .getByText("100.00")
+    .first()
+    .click();
+  await expect(page).toHaveURL(/\/recurring-templates\/.+\/edit/);
+});
+
+// #973: Retainer Summary shows one client's retainer period: hours used against the hours in the
+// retainer, and the period's time grouped (FreshBooks' Client, Period and Group By filters).
+test("Retainer Summary: a client's period, its hours used and its time by project", async ({
+  page,
+}) => {
+  const client = await createClient(page);
+  const retainer = await create(page, "retainers", {
+    clientSourceId: client.sourceId,
+    title: uniq("Support"),
+    startDate: today(),
+    frequency: "Monthly",
+    monthlyHours: 5,
+    excessRate: 120,
+    amount: 1000,
+  });
+  // A project's time draws the retainer down when the project is set to.
+  const project = await create(page, "projects", {
+    title: uniq("Website"),
+    clientSourceId: client.sourceId,
+    retainerId: retainer.sourceId,
+  });
+  const note = uniq("Homepage fixes");
+  await create(page, "timeEntries", {
+    clientSourceId: client.sourceId,
+    projectSourceId: project.sourceId,
+    duration: 2 * 3600,
+    isLogged: true,
+    startedAt: `${today()}T12:00:00`,
+    note,
+  });
+
+  await page.goto("/reports/retainer-summary");
+  await page.getByRole("button", { name: "Report Settings" }).click();
+  const drawer = page.getByRole("dialog", { name: "Report Settings" });
+  await drawer.getByLabel("Client", { exact: true }).selectOption({ label: client.organization });
+  await drawer.getByLabel("Group By").selectOption({ label: "Project" });
+  await drawer.getByRole("button", { name: "Apply" }).click();
+  // The router writes a numeric id JSON-quoted (client=%221%22).
+  await expect(page).toHaveURL(new RegExp(`client=(%22)?${client.sourceId}(%22)?(&|$)`));
+  await expect(page).toHaveURL(/groupBy=project/);
+
+  const main = page.getByRole("main");
+  await expect(main.getByRole("row").filter({ hasText: "Hours in Retainer" })).toContainText(
+    "5.00h",
+  );
+  await expect(main.getByRole("row").filter({ hasText: "Hours Remaining" })).toContainText("3.00h");
+  await expect(main.getByRole("row").filter({ hasText: note })).toContainText("2.00h");
+  await expect(main.getByRole("row").filter({ hasText: `Total ${project.title}` })).toContainText(
+    "2.00h",
+  );
+
+  // The period picker lists the client's periods; the current one is chosen.
+  await page.getByRole("button", { name: "Report Settings" }).click();
+  await expect(drawer.getByLabel("Period")).toContainText("(current)");
+});

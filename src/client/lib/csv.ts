@@ -1,25 +1,45 @@
 // Client-side CSV helpers used by list "Import" / "Export" actions.
+import { toCsv } from "../../shared/csv";
+
+// The CSV writer is shared with the server (emailed report CSVs, #962).
+export { csvCell, toCsv } from "../../shared/csv";
 
 /** Largest CSV we will parse in the browser (characters). Bigger files should go through a server import. */
 export const MAX_CSV_CHARS = 10 * 1024 * 1024;
 
 /**
- * Minimal CSV parser. Handles quoted fields, escaped quotes, \r\n / \n / \r line endings
- * and a leading UTF-8 byte-order mark (Excel adds one), which would otherwise end up in the first header name.
+ * Minimal CSV parser. Handles quoted fields, escaped quotes, \r\n / \n / \r line endings (a line
+ * break inside a quoted field comes back as \n) and a leading UTF-8 byte-order mark (Excel adds one), which would otherwise end up in the first header name.
  */
 export function parseCsv(
   input: string,
   opts: { maxChars?: number } = {},
 ): Array<Record<string, string>> {
+  return parseCsvRecords(input, opts).rows;
+}
+
+/**
+ * parseCsv, with the line of the file each row starts on (`lines[i]` for `rows[i]`, the header being
+ * line 1), so an import's "Line N" message points at the right line even after a quoted field that
+ * spans several lines or a blank line (#763).
+ */
+export function parseCsvRecords(
+  input: string,
+  opts: { maxChars?: number } = {},
+): { rows: Array<Record<string, string>>; lines: number[] } {
   const maxChars = opts.maxChars ?? MAX_CSV_CHARS;
   if (input.length > maxChars) {
     throw new Error(`CSV file is too large (limit ${Math.round(maxChars / 1024 / 1024)} MB).`);
   }
   const text = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
   const rows: string[][] = [];
+  const starts: number[] = [];
   let field = "";
   let row: string[] = [];
   let inQuotes = false;
+  // The physical line being read, and the one the current row started on.
+  let line = 1;
+  let rowStart = 1;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inQuotes) {
@@ -28,7 +48,15 @@ export function parseCsv(
           field += '"';
           i++;
         } else inQuotes = false;
-      } else field += ch;
+      } else if (ch === "\r") {
+        // A line break inside a quoted field is kept as \n, whatever the file's line endings (#704).
+        if (text[i + 1] === "\n") i++;
+        field += "\n";
+        line++;
+      } else {
+        if (ch === "\n") line++;
+        field += ch;
+      }
       continue;
     }
     if (ch === '"') inQuotes = true;
@@ -39,23 +67,34 @@ export function parseCsv(
       if (ch === "\r" && text[i + 1] === "\n") i++;
       row.push(field);
       field = "";
-      if (row.some((c) => c.trim() !== "")) rows.push(row);
+      if (row.some((c) => c.trim() !== "")) {
+        rows.push(row);
+        starts.push(rowStart);
+      }
       row = [];
+      line++;
+      rowStart = line;
     } else field += ch;
   }
   if (field !== "" || row.length) {
     row.push(field);
-    if (row.some((c) => c.trim() !== "")) rows.push(row);
+    if (row.some((c) => c.trim() !== "")) {
+      rows.push(row);
+      starts.push(rowStart);
+    }
   }
-  if (rows.length === 0) return [];
+  if (rows.length === 0) return { rows: [], lines: [] };
   const header = rows[0].map((h) => h.trim());
-  return rows.slice(1).map((r) => {
-    const obj: Record<string, string> = {};
-    header.forEach((h, i) => {
-      obj[h] = (r[i] ?? "").trim();
-    });
-    return obj;
-  });
+  return {
+    rows: rows.slice(1).map((r) => {
+      const obj: Record<string, string> = {};
+      header.forEach((h, i) => {
+        obj[h] = (r[i] ?? "").trim();
+      });
+      return obj;
+    }),
+    lines: starts.slice(1),
+  };
 }
 
 // Read a File object as text (Promise wrapper around FileReader). Rejects files over MAX_CSV_CHARS bytes.
@@ -71,32 +110,6 @@ export function readFileText(file: File, maxBytes = MAX_CSV_CHARS): Promise<stri
     reader.onerror = () => reject(reader.error);
     reader.readAsText(file);
   });
-}
-
-const NUMERIC = /^[-+]?(\d[\d,]*)?(\.\d+)?$/;
-
-/**
- * Encode one value as a CSV cell.
- * - Text starting with = + - @ tab or CR is prefixed with ' so spreadsheets don't run it as a formula (CSV injection).
- *   Plain numbers such as "-12.50" are left alone.
- * - Values containing a quote, comma, LF or CR are quoted.
- */
-export function csvCell(v: unknown): string {
-  if (v === null || v === undefined) return "";
-  if (typeof v === "number" || typeof v === "bigint") return String(v);
-  let s = typeof v === "object" ? JSON.stringify(v) : String(v);
-  if (/^[=+\-@\t\r]/.test(s) && !NUMERIC.test(s)) s = `'${s}`;
-  return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
-}
-
-/** Build CSV text. With no rows, the file holds just the header row (or is empty when no columns are known). */
-export function toCsv(rows: Array<Record<string, unknown>>, columns?: string[]): string {
-  const cols = columns ?? Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
-  const lines = [
-    cols.map(csvCell).join(","),
-    ...rows.map((r) => cols.map((c) => csvCell(r[c])).join(",")),
-  ];
-  return cols.length === 0 && rows.length === 0 ? "" : lines.join("\r\n");
 }
 
 // Download rows as a CSV file. A UTF-8 BOM is prepended so Excel opens non-ASCII text correctly.

@@ -4,6 +4,7 @@
  */
 import * as auth from "./auth";
 import * as business from "./business";
+import * as push from "./push";
 import * as settings from "./settings";
 import * as team from "./team";
 
@@ -16,12 +17,24 @@ export const authOps = {
   "auth.resetPassword": auth.resetPassword,
   "auth.changePassword": auth.changePassword,
   "auth.updateProfile": auth.updateProfile,
+  "auth.syncProfile": auth.syncProfile,
+  "auth.sendEmailVerification": auth.sendEmailVerification,
+  "auth.confirmEmailVerification": auth.confirmEmailVerification,
   "auth.adminSetPassword": auth.adminSetPassword,
   "auth.tokens.list": auth.listTokens,
   "auth.tokens.create": auth.createToken,
   "auth.tokens.revoke": auth.revokeToken,
+  "auth.push.status": push.status,
+  "auth.push.subscribe": push.subscribe,
+  "auth.push.unsubscribe": push.unsubscribe,
+  "auth.push.test": push.test,
   "business.updateProfile": business.updateProfile,
   "business.list": business.listBusinesses,
+  "business.create": business.createBusiness,
+  "business.initialize": business.initializeBusiness,
+  "business.acceptInvitation": business.acceptInvitation,
+  "business.declineInvitation": business.declineInvitation,
+  "business.leave": business.leaveBusiness,
   "settings.getAll": settings.getAll,
   "settings.getSection": settings.getSection,
   "settings.updateSection": settings.updateSection,

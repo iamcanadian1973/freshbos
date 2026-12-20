@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createDatabase, WORKER_SCHEMA_DDL } from "../../db/client";
 import { MIGRATIONS, migrateDatabase } from "../../db/migrations";
 import { APP_COMMIT, APP_VERSION } from "../../shared/version";
-import { MIGRATION_HOLD_KEY } from "../backups/recovery";
-import { configurePitr, listRestorePoints } from "../backups/restore-points";
+import { enterRecovery, MIGRATION_HOLD_KEY } from "../backups/recovery";
+import { listRestorePoints, recordRestorePoint } from "../backups/restore-points";
 
 vi.mock("cloudflare:workers", () => ({
   DurableObject: class {
@@ -25,14 +25,27 @@ vi.mock("cloudflare:workers", () => ({
 vi.mock("cloudflare:sockets", () => ({ connect: () => null }));
 
 const { FreshbosDatabaseDO } = await import("./database-do");
+const { createTestDirectory } = await import("../directory/test-directory");
+
+/** The database object with an in-process directory (no Workers RPC in tests). */
+class TestDatabaseDO extends FreshbosDatabaseDO {
+  protected override directory() {
+    return createTestDirectory().client;
+  }
+}
 
 type Database = ReturnType<typeof createDatabase>;
 
 /** `ctx.storage` on better-sqlite3: the SQL API, transactionSync, alarms and PITR. */
-function fakeStorage(database: Database) {
+function fakeStorage(database: Database, kv = new Map<string, unknown>()) {
   const sqlite = database.sqlite;
   let n = 0;
   return {
+    kv,
+    get: async (key: string) => kv.get(key),
+    put: async (key: string, value: unknown) => {
+      kv.set(key, value);
+    },
     sql: {
       get databaseSize() {
         return 0;
@@ -55,8 +68,8 @@ function fakeStorage(database: Database) {
       },
     },
     transactionSync: <T>(fn: () => T): T => sqlite.transaction(fn)(),
-    getAlarm: async () => null,
-    setAlarm: async () => {},
+    getAlarm: async (): Promise<number | null> => null,
+    setAlarm: async (_at: number) => {},
     getCurrentBookmark: vi.fn(async () => `bookmark-${++n}`),
     onNextSessionRestoreBookmark: vi.fn(async () => `undo-${++n}`),
   };
@@ -78,17 +91,22 @@ function fakeBucket() {
 }
 
 /** Starts the object and waits for start-up (blockConcurrencyWhile). */
-async function start(database: Database, env: Record<string, unknown> = {}) {
-  const storage = fakeStorage(database);
+async function start(
+  database: Database,
+  env: Record<string, unknown> = {},
+  storageOverrides: Partial<ReturnType<typeof fakeStorage>> = {},
+  idName?: string,
+) {
+  const storage = { ...fakeStorage(database), ...storageOverrides };
   let ready: Promise<unknown> = Promise.resolve();
   const ctx = {
     storage,
-    id: { toString: () => "primary" },
+    id: { toString: () => "primary", name: idName },
     waitUntil: () => {},
     blockConcurrencyWhile: (fn: () => Promise<unknown>) => (ready = fn()),
     abort: vi.fn(),
   };
-  const object = new FreshbosDatabaseDO(
+  const object = new TestDatabaseDO(
     ctx as never,
     {
       ENVIRONMENT: "production",
@@ -100,13 +118,13 @@ async function start(database: Database, env: Record<string, unknown> = {}) {
   return { object, storage, ctx };
 }
 
-/** A database one version behind (an update brings the newest migration). */
-function oldDatabase(): Database {
+/** A database one version behind (an update brings the newest migration), or `behind` versions. */
+function oldDatabase(behind = 1): Database {
   const database = createDatabase(":memory:");
   database.sqlite.exec(WORKER_SCHEMA_DDL);
   migrateDatabase(database.sqlite);
-  const latest = Math.max(...MIGRATIONS.map((m) => m.id));
-  database.sqlite.prepare("DELETE FROM schema_migrations WHERE id = ?").run(latest);
+  for (const m of MIGRATIONS.slice(-behind))
+    database.sqlite.prepare("DELETE FROM schema_migrations WHERE id = ?").run(m.id);
   return database;
 }
 
@@ -120,10 +138,11 @@ const meta = {
   clientIp: "203.0.113.9",
 };
 
-const restoreMigration = { ...MIGRATIONS[MIGRATIONS.length - 1]! };
+const last = MIGRATIONS.length - 1;
+const savedMigrations = [{ ...MIGRATIONS[last - 1]! }, { ...MIGRATIONS[last]! }];
 afterEach(() => {
-  Object.assign(MIGRATIONS[MIGRATIONS.length - 1]!, restoreMigration);
-  configurePitr(null);
+  Object.assign(MIGRATIONS[last - 1]!, savedMigrations[0]);
+  Object.assign(MIGRATIONS[last]!, savedMigrations[1]);
   vi.restoreAllMocks();
 });
 
@@ -220,5 +239,317 @@ describe("FreshbosDatabaseDO start-up", () => {
     );
     const other = await start(database, { FILES: bucket });
     expect((await other.object.call("system.health", undefined, meta)).ok).toBe(true);
+  });
+});
+
+// Reported on #290 by @tommyent: one hold for the whole bucket held back, and released, every business.
+describe("the migration hold is per business", () => {
+  const hold = (extra: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      appVersion: APP_VERSION,
+      commit: APP_COMMIT,
+      schemaVersion: 16,
+      at: "",
+      ...extra,
+    });
+  const otherKey = `b/biz2/${MIGRATION_HOLD_KEY}`;
+
+  it("keeps a business's hold under its own prefix, and restoring it holds back no other", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const bucket = fakeBucket();
+    const database = oldDatabase();
+    MIGRATIONS[last]!.up = () => {
+      throw new Error("no such column: widgets.colour");
+    };
+    // Business #2's update fails; it is restored from /recovery.
+    const second = await start(database, { FILES: bucket }, {}, "business:biz2");
+    const restored = await second.object.recoveryRequest(
+      { action: "restore", code: "a-setup-token-123" },
+      meta,
+    );
+    expect(restored.status).toBe(200);
+    expect([...bucket.objects.keys()]).toEqual([otherKey]);
+    expect(JSON.parse(bucket.objects.get(otherKey)!)).toMatchObject({ businessId: "biz2" });
+    Object.assign(MIGRATIONS[last]!, savedMigrations[1]);
+
+    // Business #1, and a third business, start with the same update pending: they migrate.
+    const primary = await start(oldDatabase(), { FILES: bucket }, {}, "primary");
+    expect((await primary.object.call("system.health", undefined, meta)).ok).toBe(true);
+    const third = await start(oldDatabase(), { FILES: bucket }, {}, "business:biz3");
+    expect((await third.object.call("system.health", undefined, meta)).ok).toBe(true);
+
+    // Business #2 itself stays held back.
+    const again = await start(oldDatabase(), { FILES: bucket }, {}, "business:biz2");
+    expect((await again.object.call("system.health", undefined, meta)).status).toBe(503);
+    expect(
+      (await again.object.recoveryRequest({ action: "status", code: "a-setup-token-123" }, meta))
+        .body,
+    ).toMatchObject({ held: true });
+  });
+
+  it("'Try the update again' releases only that business's hold", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const bucket = fakeBucket();
+    bucket.objects.set(MIGRATION_HOLD_KEY, hold({ businessId: "primary" }));
+    bucket.objects.set(otherKey, hold({ businessId: "biz2" }));
+    const second = await start(oldDatabase(), { FILES: bucket }, {}, "business:biz2");
+    expect((await second.object.call("system.health", undefined, meta)).status).toBe(503);
+    const retry = await second.object.recoveryRequest(
+      { action: "retry", code: "a-setup-token-123" },
+      meta,
+    );
+    expect(retry.restart).toBe(true);
+    expect(bucket.objects.has(otherKey)).toBe(false);
+    expect(bucket.objects.has(MIGRATION_HOLD_KEY)).toBe(true);
+    const primary = await start(oldDatabase(), { FILES: bucket }, {}, "primary");
+    expect((await primary.object.call("system.health", undefined, meta)).status).toBe(503);
+  });
+
+  it("treats an old hold with no business as business #1's", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const bucket = fakeBucket();
+    bucket.objects.set(MIGRATION_HOLD_KEY, hold());
+    const primary = await start(oldDatabase(), { FILES: bucket }, {}, "primary");
+    expect((await primary.object.call("system.health", undefined, meta)).status).toBe(503);
+    const second = await start(oldDatabase(), { FILES: bucket }, {}, "business:biz2");
+    expect((await second.object.call("system.health", undefined, meta)).ok).toBe(true);
+    // A hold in business #1's place that names another business isn't business #1's.
+    bucket.objects.set(MIGRATION_HOLD_KEY, hold({ businessId: "biz2" }));
+    const later = await start(oldDatabase(), { FILES: bucket }, {}, "primary");
+    expect((await later.object.call("system.health", undefined, meta)).ok).toBe(true);
+  });
+});
+
+// Regression tests for #116 (bugs 2 and 3), reported with failing tests by @tommyent.
+describe("recovery offers only this update's restore point", () => {
+  const code = "a-setup-token-123";
+  const failLatest = () => {
+    MIGRATIONS[last]!.up = () => {
+      throw new Error("no such column: widgets.colour");
+    };
+  };
+
+  it("doesn't offer the restore point of an earlier update", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const latest = MIGRATIONS[last]!.id;
+    const database = oldDatabase();
+    recordRestorePoint(database.sqlite, {
+      bookmark: "three-weeks-ago",
+      kind: "update",
+      schemaFrom: latest - 2,
+      schemaTo: latest - 1,
+      appVersion: "0.1.0",
+      note: "The previous update",
+      createdAt: new Date(Date.now() - 21 * 86_400_000).toISOString(),
+    });
+    failLatest();
+    // This update saved no point: the bookmark call failed.
+    const { object, storage } = await start(
+      database,
+      {},
+      {
+        getCurrentBookmark: vi.fn(async () => {
+          throw new Error("bookmark unavailable");
+        }),
+      },
+    );
+    const status = await object.recoveryRequest({ action: "status", code }, meta);
+    expect(status.body.restorePoint).toBeNull();
+    const restore = await object.recoveryRequest({ action: "restore", code }, meta);
+    expect(restore.status).toBe(404);
+    expect(restore.body.error).toContain("This update saved no restore point");
+    expect(storage.onNextSessionRestoreBookmark).not.toHaveBeenCalled();
+  });
+
+  it("restores the point from before the update after restarts in recovery", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const database = oldDatabase(2);
+    // The update brings two migrations: the first works, the second throws.
+    MIGRATIONS[last - 1]!.up = () => {};
+    failLatest();
+    let n = 0;
+    const getCurrentBookmark = vi.fn(async () => `bookmark-${++n}`);
+    await start(database, {}, { getCurrentBookmark }); // the deploy
+    await start(database, {}, { getCurrentBookmark }); // restarts while in recovery
+    const { object, storage } = await start(database, {}, { getCurrentBookmark });
+    // One point, saved before the first start: none of the half-updated database.
+    expect(getCurrentBookmark).toHaveBeenCalledTimes(1);
+    expect(listRestorePoints(database.sqlite)).toHaveLength(1);
+    const restore = await object.recoveryRequest({ action: "restore", code }, meta);
+    expect(restore.status).toBe(200);
+    expect(storage.onNextSessionRestoreBookmark).toHaveBeenCalledWith("bookmark-1");
+  });
+
+  it("saves a new point for a fresh attempt after a restore", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const database = oldDatabase();
+    const latest = MIGRATIONS[last]!.id;
+    const old = new Date(Date.now() - 7 * 86_400_000).toISOString();
+    // The first attempt at this update, then a restore (its undo point) ended it.
+    recordRestorePoint(database.sqlite, {
+      bookmark: "first-attempt",
+      kind: "update",
+      schemaFrom: latest - 1,
+      schemaTo: latest,
+      appVersion: "0.1.0",
+      note: null,
+      createdAt: old,
+    });
+    recordRestorePoint(database.sqlite, {
+      bookmark: "undo-first-attempt",
+      kind: "undo",
+      schemaFrom: latest,
+      schemaTo: latest,
+      appVersion: "0.1.0",
+      note: null,
+      createdAt: new Date(Date.parse(old) + 60_000).toISOString(),
+    });
+    failLatest();
+    const { object, storage } = await start(database);
+    await object.recoveryRequest({ action: "restore", code }, meta);
+    expect(storage.onNextSessionRestoreBookmark).toHaveBeenCalledWith("bookmark-1");
+  });
+});
+
+describe("a completed update", () => {
+  it("marks its restore point completed, so a later start-up error offers none", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const database = oldDatabase();
+    const { object } = await start(database);
+    expect((await object.call("system.health", undefined, meta)).ok).toBe(true);
+    const [point] = listRestorePoints(database.sqlite);
+    expect(point).toMatchObject({ kind: "update", bookmark: "bookmark-1" });
+    expect(point!.completedAt).toEqual(expect.any(String));
+
+    // Days later, start-up throws with every migration applied: not the update's doing.
+    const state = enterRecovery(database.sqlite, new Error("Cannot read properties of undefined"), {
+      appVersion: APP_VERSION,
+      setupToken: "a-setup-token-123",
+    });
+    expect(state).toMatchObject({ updateFailed: false, restorePoint: null });
+    const later = await start(database);
+    // Nothing pending: no new point, and the completed one stays completed.
+    expect(later.storage.getCurrentBookmark).not.toHaveBeenCalled();
+    expect(listRestorePoints(database.sqlite)).toEqual([point]);
+  });
+
+  it("isn't marked completed when a migration throws", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const database = oldDatabase();
+    MIGRATIONS[last]!.up = () => {
+      throw new Error("no such column: widgets.colour");
+    };
+    const { object } = await start(database);
+    const [point] = listRestorePoints(database.sqlite);
+    expect(point!.completedAt).toBeNull();
+    const status = await object.recoveryRequest(
+      { action: "status", code: "a-setup-token-123" },
+      meta,
+    );
+    expect(status.body).toMatchObject({ updateFailed: true, restorePoint: { id: point!.id } });
+  });
+});
+
+describe("alarm scheduling", () => {
+  it.each([
+    { name: "keeps a nearer alarm set during delivery", during: 5000, next: 60000, expected: 5000 },
+    { name: "rearms a consumed alarm", during: null, next: 60000, expected: 60000 },
+    { name: "stays idle with no pending work", during: null, next: null, expected: null },
+  ])("$name", async ({ during, next, expected }) => {
+    const alerts = await import("../notifications/document-alerts");
+    const webhooks = await import("../webhooks/webhooks");
+    const database = createDatabase(":memory:");
+    database.sqlite.exec(WORKER_SCHEMA_DDL);
+    migrateDatabase(database.sqlite);
+    let alarm: number | null = null;
+    const { object, storage } = await start(
+      database,
+      {},
+      {
+        getAlarm: async () => alarm,
+        setAlarm: async (at) => {
+          alarm = at;
+        },
+      },
+    );
+    const now = Date.now();
+    alarm = null; // The current alarm has fired.
+    vi.spyOn(alerts, "runDocumentAlertsStep").mockReturnValue(next && now + next);
+    vi.spyOn(webhooks, "deliverWebhooks").mockImplementation(async () => {
+      if (during !== null) await storage.setAlarm(now + during);
+      return null;
+    });
+    await object.alarm();
+    expect(alarm).toBe(expected && now + expected);
+  });
+
+  it("runs the daily security check, and rearms for the next one", async () => {
+    const security = await import("../notifications/security-alerts");
+    const database = createDatabase(":memory:");
+    database.sqlite.exec(WORKER_SCHEMA_DDL);
+    migrateDatabase(database.sqlite);
+    let alarm: number | null = null;
+    const { object } = await start(
+      database,
+      { UPDATE_CHECK: "on" },
+      {
+        getAlarm: async () => alarm,
+        setAlarm: async (at) => {
+          alarm = at;
+        },
+      },
+    );
+    const next = Date.now() + 90_000;
+    alarm = null;
+    const step = vi.spyOn(security, "runSecurityAlertsStep").mockResolvedValue(next);
+    await object.alarm();
+    expect(step).toHaveBeenCalledWith(expect.objectContaining({ vars: expect.anything() }));
+    expect(alarm).toBe(next);
+  });
+});
+
+describe("which business an object is", () => {
+  it("keeps the name the Worker first routed by, and refuses requests meant for another", async () => {
+    const database = createDatabase(":memory:");
+    database.sqlite.exec(WORKER_SCHEMA_DDL);
+    migrateDatabase(database.sqlite);
+    const { object, storage } = await start(database);
+    expect((await object.call("system.health", undefined, { ...meta, doName: "primary" })).ok).toBe(
+      true,
+    );
+    expect(storage.kv.get("freshbos:doName")).toBe("primary");
+    const wrong = await object.call("system.health", undefined, {
+      ...meta,
+      doName: "business:biz_abcdef0123",
+    });
+    expect(wrong).toMatchObject({ ok: false, status: 503 });
+    // A later start (an alarm, after a deploy) knows its name without ctx.id.name.
+    const again = await start(database, {}, { kv: storage.kv, get: storage.get, put: storage.put });
+    expect(
+      (
+        await again.object.call("system.health", undefined, {
+          ...meta,
+          doName: "business:biz_abcdef0123",
+        })
+      ).status,
+    ).toBe(503);
+  });
+
+  it("refuses a name that disagrees with ctx.id.name", async () => {
+    const database = createDatabase(":memory:");
+    database.sqlite.exec(WORKER_SCHEMA_DDL);
+    migrateDatabase(database.sqlite);
+    const { object, storage } = await start(database, {}, {}, "business:biz_abcdef0123");
+    const res = await object.call("system.health", undefined, { ...meta, doName: "primary" });
+    expect(res).toMatchObject({ ok: false, status: 503 });
+    expect(storage.kv.has("freshbos:doName")).toBe(false);
   });
 });

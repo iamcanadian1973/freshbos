@@ -10,7 +10,7 @@ import type { EmailBinding } from "../services/email-service";
 import { writeSettingsSection } from "../settings-store";
 import { STRIPE_API_VERSION } from "../stripe";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
-import { getSavedCard } from "./saved-cards";
+import { getSavedCard, storeSavedCard } from "./saved-cards";
 
 const WEBHOOK_SECRET = "whsec_test";
 let apps: Array<ReturnType<typeof createTestApp>> = [];
@@ -266,6 +266,36 @@ const succeeded = (invoiceSourceId: string, id = "pi_auto_1", amount = 150000) =
   },
 });
 
+describe("Stripe Checkout for an invoice", () => {
+  it("opens in the client's language with the client's email filled in", async () => {
+    const s = await setup();
+    const stripe = fakeStripe();
+    const invoiceId = s.sentInvoice(80);
+    const token = getOrCreatePublicToken(s.t.sqlite, "invoice", invoiceId);
+
+    // An English-speaking client: English Checkout, the client's own address.
+    expect((await s.t.request("POST", `/api/public/invoices/${token}/pay`, {})).status).toBe(200);
+    let params = stripe.posts("/v1/checkout/sessions")[0].params;
+    expect(params.get("locale")).toBe("en");
+    expect(params.get("customer_email")).toBe("ap@example.com");
+
+    // A French client in Canada: Canadian French. An address typed on the page wins.
+    s.t.db
+      .update(schema.clients)
+      .set({ language: "fr", pCountry: "CA" })
+      .where(eq(schema.clients.sourceId, s.client.sourceId))
+      .run();
+    const second = getOrCreatePublicToken(s.t.sqlite, "invoice", s.sentInvoice(95));
+    const res = await s.t.request("POST", `/api/public/invoices/${second}/pay`, {
+      email: "jane@example.com",
+    });
+    expect(res.status).toBe(200);
+    params = stripe.posts("/v1/checkout/sessions").at(-1)!.params;
+    expect(params.get("locale")).toBe("fr-CA");
+    expect(params.get("customer_email")).toBe("jane@example.com");
+  });
+});
+
 describe("saving a card at Checkout", () => {
   it("asks Stripe to save the card only for clients with an auto-bill template, and stores it from the webhook", async () => {
     const s = await setup();
@@ -307,7 +337,12 @@ describe("saving a card at Checkout", () => {
           currency: "usd",
           payment_intent: "pi_checkout_2",
           customer: "cus_1",
-          metadata: { freshbos_kind: "invoice", invoice_source_id: invoiceId, save_card: "1" },
+          metadata: {
+            freshbos_kind: "invoice",
+            freshbos_business: "primary",
+            invoice_source_id: invoiceId,
+            save_card: "1",
+          },
         },
       },
     };
@@ -332,7 +367,11 @@ describe("saving a card at Checkout", () => {
           id: "pi_checkout_2",
           amount_received: 8000,
           currency: "usd",
-          metadata: { freshbos_kind: "invoice", invoice_source_id: invoiceId },
+          metadata: {
+            freshbos_kind: "invoice",
+            freshbos_business: "primary",
+            invoice_source_id: invoiceId,
+          },
         },
       },
     };
@@ -356,6 +395,46 @@ describe("saving a card at Checkout", () => {
     const reuse = stripe.posts("/v1/checkout/sessions")[2].params;
     expect(reuse.get("customer")).toBe("cus_1");
     expect(reuse.get("customer_creation")).toBeNull();
+  });
+
+  it("detaches the card a newly saved one replaces", async () => {
+    const s = await setup();
+    const stripe = fakeStripe();
+    const invoiceId = s.sentInvoice(80);
+    storeSavedCard(s.t.db, s.client.sourceId, {
+      customerId: "cus_1",
+      paymentMethodId: "pm_old",
+      brand: "mastercard",
+      last4: "4444",
+      expMonth: 1,
+      expYear: 2031,
+    });
+    const completed = {
+      id: "evt_cs_replace",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_replace",
+          payment_status: "paid",
+          amount_total: 8000,
+          currency: "usd",
+          payment_intent: "pi_checkout_replace",
+          customer: "cus_1",
+          metadata: {
+            freshbos_kind: "invoice",
+            freshbos_business: "primary",
+            invoice_source_id: invoiceId,
+            save_card: "1",
+          },
+        },
+      },
+    };
+    expect((await s.webhook(completed)).status).toBe(200);
+    expect(getSavedCard(s.t.db, s.client.sourceId)?.paymentMethodId).toBe("pm_1");
+    expect(stripe.posts("/v1/payment_methods/pm_old/detach")).toHaveLength(1);
+    // A replay saves and detaches nothing more.
+    await s.webhook(completed);
+    expect(stripe.calls.filter((c) => c.path.endsWith("/detach"))).toHaveLength(1);
   });
 });
 
@@ -419,7 +498,7 @@ describe("auto-bill on recurring invoices", () => {
     expect(stripe.posts("/v1/payment_intents")).toHaveLength(1);
   });
 
-  it("emails the invoice with its pay link when the card is declined, and tells the owner", async () => {
+  it("emails the invoice with its pay link when the card is declined, and schedules a retry", async () => {
     const s = await setup({ email: true });
     fakeStripe({ charge: "decline" });
     s.saveCard();
@@ -428,24 +507,27 @@ describe("auto-bill on recurring invoices", () => {
     const [result] = await s.run(tpl.sourceId);
     expect(result).toMatchObject({
       sent: true,
-      autoBill: { status: "failed", card: "Visa ending 4242" },
+      autoBill: { status: "failed", card: "Visa ending 4242", retrying: true },
     });
     expect(s.sends).toHaveLength(1);
     const invoiceId = result.invoiceSourceId!;
     expect(s.payments(invoiceId)).toHaveLength(0);
     expect((s.invoice(invoiceId).rawJson as Record<string, any>).autobill).toMatchObject({
-      status: "failed",
+      status: "retrying",
       paymentIntentId: "pi_declined",
+      attempt: 1,
     });
     const token = getOrCreatePublicToken(s.t.sqlite, "invoice", invoiceId);
     expect((await s.t.request("GET", `/api/public/invoices/${token}`)).json.data).toMatchObject({
       checkoutEnabled: true,
       autoBillCharging: null,
     });
-    expect(s.events("invoice.autobill_failed")).toEqual([
+    expect(s.events("invoice.autobill_failed")).toEqual([]);
+    expect(s.events("invoice.autobill_retrying")).toEqual([
       expect.objectContaining({
         invoiceSourceId: invoiceId,
-        message: "Visa ending 4242 wasn't charged: Your card has insufficient funds.",
+        attempt: 1,
+        message: "Your card has insufficient funds.",
       }),
     ]);
 
@@ -462,10 +544,17 @@ describe("auto-bill on recurring invoices", () => {
       },
     };
     expect((await s.webhook(failed)).status).toBe(200);
-    expect(s.events("invoice.autobill_failed")).toHaveLength(1);
+    expect(s.events("invoice.autobill_retrying")).toHaveLength(1);
+    expect(s.events("invoice.autobill_failed")).toHaveLength(0);
 
+    // The retry day is in the business's date format (#761).
+    await s.t.request("PUT", "/api/settings/business", { dateFormat: "dd/mm/yyyy" });
     const notes = await s.t.request("GET", "/api/notifications");
-    expect(JSON.stringify(notes.json)).toContain("Automatic charge didn't go through");
+    expect(JSON.stringify(notes.json)).toContain("Automatic payment failed, retrying");
+    const [y, m, d] = String(s.events("invoice.autobill_retrying")[0].retryAt)
+      .slice(0, 10)
+      .split("-");
+    expect(JSON.stringify(notes.json)).toContain(`tried again on ${d}/${m}/${y}.`);
   });
 
   it("tells the owner in plain words when the client's bank wants them to confirm the payment", async () => {
@@ -510,7 +599,10 @@ describe("auto-bill on recurring invoices", () => {
     expect((await s.t.request("GET", `/api/public/invoices/${token}`)).json.data).toMatchObject({
       checkoutEnabled: false,
     });
-    expect(s.events("invoice.autobill_failed")[0].message).toContain("Check the payment in Stripe");
+    expect(s.events("invoice.autobill_failed")[0].message).toContain(
+      "Freshbos is confirming it with Stripe",
+    );
+    expect(s.events("invoice.autobill_failed")[0].unknown).toBe(true);
   });
 
   it("acknowledges an auto-bill event for an invoice that no longer exists", async () => {
@@ -549,7 +641,13 @@ describe("auto-bill on recurring invoices", () => {
     const s = await setup();
     const stripe = fakeStripe();
     s.saveCard();
-    const tpl = await s.template({ autoBill: true, sendEmail: false, nextDate: "2026-11-01" });
+    const tpl = await s.template({ autoBill: true, sendEmail: false });
+    // The schedule fell behind (the Worker was down): the API won't take a past date itself.
+    s.t.db
+      .update(schema.recurringProfiles)
+      .set({ nextDate: "2026-11-01" })
+      .where(eq(schema.recurringProfiles.sourceId, tpl.sourceId))
+      .run();
     const results = await s.run(tpl.sourceId);
     expect(results.map((r) => r.autoBill?.status ?? null)).toEqual([null, null, "charging"]);
     expect(stripe.posts("/v1/payment_intents")).toHaveLength(1);

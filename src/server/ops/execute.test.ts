@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vite-plus/test";
+import { createTestDirectory } from "../directory/test-directory";
 import { createDatabase, migrateDatabase, WORKER_SCHEMA_DDL } from "../../db/client";
 import { createServices } from "../app-context";
 import { ensureAuthTables } from "../services/auth-store";
@@ -19,6 +20,7 @@ function setup(adminToken: string | null = null) {
   ensureAuthTables(database.sqlite);
   closers.push(() => database.sqlite.close());
   const services = createServices({
+    directory: createTestDirectory().client,
     db: database.db,
     sqlite: database.sqlite,
     storage: createMemoryStorage(),
@@ -29,6 +31,7 @@ function setup(adminToken: string | null = null) {
       allowedOrigins: [],
       stripeSecretKey: null,
       stripeWebhookSecret: null,
+      stripePublishableKey: null,
     },
   });
   const deps = { services, adminToken };

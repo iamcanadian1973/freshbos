@@ -51,7 +51,7 @@ const manifest = JSON.parse(
   await readFile(path.join(snapshotDir, "manifest.json"), "utf-8"),
 ) as SnapshotManifest;
 const downloadedFiles = await loadDownloadedFilesManifest(config.importDir);
-const { sqlite } = createDatabase(config.databaseUrl);
+const { sqlite, db } = createDatabase(config.databaseUrl);
 const now = new Date().toISOString();
 
 if (!process.argv.includes("--no-backup")) {
@@ -74,6 +74,9 @@ const ctx: ImportContext = {
   // Manifest entries only count when the downloaded file is still on disk.
   hasStoredFile: (entry) => existsSync(resolveStoredFilePath(config.importDir, entry.localPath)),
   identity,
+  // Lets the importers compare the books on or before the lock date before and after each write,
+  // the same guard as the in-app import (#472).
+  db,
 };
 
 cleanupStaleRows(sqlite);
@@ -90,6 +93,14 @@ for (const entry of manifest.entries.filter((item) => item.status === "ok")) {
     console.warn(
       `${entry.endpointId}: ${result.conflicts.length} record(s) not imported because records created in ${APP_NAME} use the same id (${result.conflicts.slice(0, 10).join(", ")}${result.conflicts.length > 10 ? ", …" : ""}).`,
     );
+  }
+  if (result.locked?.length) {
+    console.warn(
+      `${entry.endpointId}: ${result.locked.length} record(s) not imported because they would change the books on or before the lock date (${result.locked.slice(0, 10).join(", ")}${result.locked.length > 10 ? ", …" : ""}).`,
+    );
+  }
+  for (const failure of result.failed ?? []) {
+    console.warn(`${entry.endpointId} ${failure.id}: not imported: ${failure.message}`);
   }
 }
 

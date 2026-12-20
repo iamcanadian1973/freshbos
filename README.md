@@ -8,6 +8,13 @@ database that you own, and the free tier is enough for most small businesses.
 If you are moving off FreshBooks, Freshbos can import your existing data. That
 is optional: Freshbos works on its own from an empty database.
 
+> **Status: feature complete, beta software.** Freshbos covers nearly everything
+> FreshBooks does ([parity list](docs/freshbooks-parity.md)) and has been through
+> several rounds of end-to-end testing. We're cautiously optimistic about its
+> stability, but it's new: keep backups, and check the numbers before you rely
+> on them. **Please try it and [send feedback](https://github.com/wesbos/freshbos/issues):**
+> bugs, rough edges and missing features all help.
+
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/wesbos/freshbos)
 
 **Or have your AI agent install it.** Paste this into Claude Code, Codex, Cursor or any coding agent:
@@ -32,18 +39,21 @@ All screenshots use fictional demo data from `pnpm run seed:demo`.
 ## Features
 
 - **Invoices and estimates:** taxes, discounts, deposits, partial payments, attachments, and a client portal where clients view, accept, comment and pay
+- **Agreements** your clients e-sign, with templates, several signers, a countersignature and a signed PDF with an audit trail ([docs](docs/agreements.md))
 - **Recurring invoices** issued and emailed on schedule, with automatic card charging ([docs](docs/recurring-invoices.md))
 - **Reminders and late fees**, payment receipts and owner notifications
-- **Payments** recorded by hand or through Stripe, with refunds
+- **Payments** recorded by hand or through Stripe or PayPal, with refunds, AutoPay (cards and bank accounts) and Charge card
 - **Expenses:** receipt scanning, emailed-in receipts, AI categorization and recurring expenses ([receipts](docs/receipts.md), [AI](docs/ai-categorization.md), [recurring](docs/recurring-expenses.md))
 - **Time tracking, projects and retainers**
 - **Reports, accounting and bank reconciliation**, with bank feeds through Plaid or SimpleFIN
-- **Documents in 16 languages**, per client
+- **Documents in 15 languages**, per client (all of FreshBooks' languages)
 - **Team accounts** with roles and two-factor sign-in
-- **[MCP server](docs/mcp.md)** for Claude and other AI assistants
-- **[Import from FreshBooks](docs/importing-from-freshbooks.md)**
+- **[Several businesses](docs/multiple-businesses.md)** under one login, with a role in each (FreshBooks: the business menu)
+- **[Connect your AI assistant](docs/mcp.md)** (Claude, ChatGPT, Codex, Cursor and more) over MCP to ask about your books, run reports and draft invoices
+- **[Webhooks](docs/webhooks.md)** for Zapier, Make, n8n and your own apps
+- **[Import from FreshBooks](docs/importing-from-freshbooks.md)**, including [your clients' saved cards from FreshBooks Payments](docs/moving-saved-cards-from-freshbooks.md), and [how Freshbos compares feature by feature](docs/freshbooks-parity.md)
 
-Email, Stripe and bank feeds stay off until you configure them.
+Email, Stripe, PayPal and bank feeds stay off until you configure them.
 
 ## Screenshots
 
@@ -95,7 +105,7 @@ Then set the secrets and `APP_URL`: see [docs/deploy-cloudflare.md](docs/deploy-
 
 ### Run it locally
 
-No Cloudflare account needed. Needs Node.js 22.23+ and [pnpm](https://pnpm.io/installation).
+No Cloudflare account needed. Needs Node.js 22.23+, 24.22+ or 26.12+ and [pnpm](https://pnpm.io/installation) 11.28.4 or newer (older pnpm, such as 10.x from Homebrew, fails with `ENOEXEC`; run `pnpm self-update`).
 
 ```sh
 git clone https://github.com/wesbos/freshbos.git && cd freshbos
@@ -111,11 +121,14 @@ Owners see a banner when a new release is out, and your copy gets a weekly **Upd
 ## Docs
 
 - [Deploying to Cloudflare](docs/deploy-cloudflare.md): free accounts, custom domains, backups
-- [Configuration](docs/configuration.md): environment variables, email, Stripe
+- [Configuration](docs/configuration.md): environment variables, email, Stripe, PayPal
+- [Error tracking with Sentry](docs/configuration.md#error-tracking-sentry): optional, off unless you set your own `SENTRY_DSN`
+- [Off-site backups](docs/offsite-backups.md): automatic, encrypted copies in R2 (another account), Backblaze B2 or AWS S3
 - [Updating](docs/updating.md)
-- [Importing from FreshBooks](docs/importing-from-freshbooks.md)
-- [MCP server](docs/mcp.md)
-- [Recurring invoices](docs/recurring-invoices.md) · [Recurring expenses](docs/recurring-expenses.md) · [Receipts](docs/receipts.md) · [AI categorization](docs/ai-categorization.md)
+- [Importing from FreshBooks](docs/importing-from-freshbooks.md) and [FreshBooks feature parity](docs/freshbooks-parity.md)
+- [Multiple businesses](docs/multiple-businesses.md): creating, switching, inviting existing logins
+- [Connecting AI assistants (MCP)](docs/mcp.md)
+- [Agreements](docs/agreements.md) · [Recurring invoices](docs/recurring-invoices.md) · [Recurring expenses](docs/recurring-expenses.md) · [Receipts](docs/receipts.md) · [AI categorization](docs/ai-categorization.md)
 - [API architecture](docs/api-architecture.md) and [Contributing](CONTRIBUTING.md)
 
 Built with TanStack Start, Vite, Drizzle and SQLite on Cloudflare Workers.

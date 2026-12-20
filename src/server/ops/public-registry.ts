@@ -3,6 +3,8 @@
  * src/server/ops/index.ts with one spread.
  */
 import * as pub from "./public";
+import * as paypal from "./paypal";
+import * as plaid from "./plaid-webhook";
 import * as stripe from "./stripe";
 
 export const publicOps = {
@@ -17,9 +19,14 @@ export const publicOps = {
   "public.estimatePdf": pub.estimatePdf,
   "public.estimateViewed": pub.estimateViewed,
   "public.estimateAttachment": pub.estimateAttachment,
+  "public.estimateImage": pub.estimateImage,
   "public.estimateAccept": pub.estimateAccept,
   "public.estimateCheckout": pub.estimateCheckout,
   "public.checkoutLink": pub.getCheckoutLink,
   "public.checkoutLinkCheckout": pub.checkoutLinkCheckout,
   "stripe.webhook": stripe.webhook,
+  "public.invoicePayPal": paypal.invoicePayPal,
+  "public.invoicePayPalCapture": paypal.invoicePayPalCapture,
+  "paypal.webhook": paypal.webhook,
+  "plaid.webhook": plaid.webhook,
 } as const;

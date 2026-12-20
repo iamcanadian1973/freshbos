@@ -281,6 +281,43 @@ describe("discounts", () => {
   });
 });
 
+describe("item sales", () => {
+  // Was a bug: the totals added up only the 200 items shown, while Distinct Items counted them all.
+  it("totals every item, not only the 200 shown, and says the list is cut short", () => {
+    const { db } = setup();
+    const lines = Array.from({ length: 205 }, (_, i) => ({
+      name: `Item ${i}`,
+      qty: 1,
+      unitCost: 10,
+    }));
+    createTypedResource(db, "invoices", { status: "sent", createDate: "2024-04-01", lines });
+    const items = runReport(db, "item-sales", YEAR);
+    // The setup invoice's 100.00 "Work" line plus 205 lines of 10.00.
+    expect(card(items, "Distinct Items")).toBe(206);
+    expect(card(items, "Total Units Sold")).toBe(206);
+    expect(card(items, "Total Revenue")).toBe(2150);
+    expect(items.rows.at(-1)?.cells).toEqual([206, "", 0, 2150]);
+    expect(items.rows.some((r) => r.label === "Showing the top 200 of 206 items")).toBe(true);
+  });
+
+  // Was a bug: `l.quantity || 1` counted a line of quantity 0 as one unit sold, and the average
+  // price of a quantity-0 item was the sum of its unit costs.
+  it("keeps a quantity of 0 at 0", () => {
+    const { db } = setup();
+    createTypedResource(db, "invoices", {
+      status: "sent",
+      createDate: "2024-04-01",
+      lines: [
+        { name: "Zero Qty Line", qty: 0, unitCost: 50 },
+        { name: "Zero Qty Line", qty: 0, unitCost: 30 },
+      ],
+    });
+    const items = runReport(db, "item-sales", YEAR);
+    expect(items.rows.find((r) => r.label === "Zero Qty Line")?.cells.slice(0, 2)).toEqual([0, 40]);
+    expect(card(items, "Total Units Sold")).toBe(1);
+  });
+});
+
 describe("accounts aging as of a date", () => {
   it("adds back only the payments received after the date", () => {
     const { db, inv } = setup();
@@ -378,5 +415,173 @@ describe("dashboard figures come from the reports", () => {
       unratedSeconds: 0,
     });
     expect(card(runReport(db, "time-entry-details", YEAR), "Billable Value")).toBe(380);
+  });
+});
+
+describe("general ledger starting balances", () => {
+  function ledger() {
+    const ctx = setup(); // 100.00 invoice on 2024-03-01: Dr AR / Cr Sales
+    ensureDefaultChartOfAccounts(ctx.db, "USD");
+    const je = (date: string, debit: string, credit: string, amount: number) =>
+      createTypedResource(ctx.db, "manualJournalEntries", {
+        name: "Adjustment",
+        userEnteredDate: date,
+        lines: [
+          { accountSourceId: debit, debit: amount },
+          { accountSourceId: credit, credit: amount },
+        ],
+      });
+    je("2023-06-30", "default-1000", "default-3000", 1000); // owner puts in 1,000
+    je("2024-08-01", "default-6000", "default-1000", 30); // 30 spent
+    return ctx;
+  }
+  /** The rows of one account's section: starting balance, lines, then the ending total. */
+  const section = (r: Report, prefix: string) => {
+    const at = r.rows.findIndex((x) => x.kind === "section" && x.label.startsWith(prefix));
+    if (at < 0) return null;
+    const end = r.rows.findIndex((x, i) => i > at && x.kind === "subtotal");
+    return r.rows.slice(at + 1, end + 1);
+  };
+  const startOf = (r: Report, prefix: string) => section(r, prefix)?.[0].cells[3];
+  const endOf = (r: Report, prefix: string) => section(r, prefix)?.at(-1)?.cells[3];
+
+  // Was a bug: a range starting after the first transaction began every account at 0, so the
+  // running balance of Cash went negative and ending balances didn't match the Trial Balance.
+  it("starts each account at its balance the day before the range", () => {
+    const { db } = ledger();
+    const gl = runReport(db, "general-ledger", { start: "2024-07-01", end: "2024-12-31" });
+    expect(section(gl, "1000 · Cash")?.map((x) => [x.cells[0], x.cells[3]])).toEqual([
+      ["Starting Balance", 1000],
+      [expect.stringContaining("Adjustment"), 970],
+      ["Ending Balance", 970],
+    ]);
+    // Accounts with a balance but no activity in the range are listed too.
+    expect(startOf(gl, "1200 · Accounts Receivable")).toBe(100);
+    expect(endOf(gl, "1200 · Accounts Receivable")).toBe(100);
+    expect(startOf(gl, "3000 · Owner's Equity")).toBe(1000);
+    // Income and expense accounts count from the start of the fiscal year.
+    expect(startOf(gl, "4000 · Sales")).toBe(100);
+    expect(startOf(gl, "6000 · Operating Expenses")).toBe(0);
+    expect(endOf(gl, "6000 · Operating Expenses")).toBe(30);
+    // Totals are the range's activity only.
+    expect(card(gl, "Total Debits")).toBe(30);
+  });
+
+  it("ending balances equal the Trial Balance on the end date", () => {
+    const { db } = ledger();
+    const gl = runReport(db, "general-ledger", { start: "2024-07-01", end: "2024-12-31" });
+    const tb = runReport(db, "trial-balance", { asOf: "2024-12-31" });
+    const tbNet = (name: string) => {
+      const row = tb.rows.find((x) => x.label.startsWith(name));
+      return Number(row?.cells[1] ?? 0) - Number(row?.cells[2] ?? 0);
+    };
+    expect(endOf(gl, "1000 · Cash")).toBe(tbNet("Cash"));
+    expect(endOf(gl, "1200 · Accounts Receivable")).toBe(tbNet("Accounts Receivable"));
+    expect(endOf(gl, "3000 · Owner's Equity")).toBe(-tbNet("Owner's Equity"));
+    expect(endOf(gl, "4000 · Sales")).toBe(-tbNet("Sales"));
+  });
+
+  it("a new fiscal year starts income and expenses at zero, with last year's profit in Retained Earnings", () => {
+    const { db } = ledger();
+    createTypedResource(db, "manualJournalEntries", {
+      name: "Adjustment",
+      userEnteredDate: "2025-02-01",
+      lines: [
+        { accountSourceId: "default-1000", debit: 5 },
+        { accountSourceId: "default-4000", credit: 5 },
+      ],
+    });
+    const gl = runReport(db, "general-ledger", { start: "2025-01-01", end: "2025-12-31" });
+    expect(startOf(gl, "4000 · Sales")).toBe(0);
+    expect(endOf(gl, "4000 · Sales")).toBe(5);
+    expect(section(gl, "6000 · Operating Expenses")).toBeNull();
+    expect(startOf(gl, "3900 · Retained Earnings")).toBe(70);
+    expect(startOf(gl, "1000 · Cash")).toBe(970);
+  });
+});
+
+describe("cost of goods sold on the P&L", () => {
+  function withCategories() {
+    const ctx = setup();
+    ensureDefaultChartOfAccounts(ctx.db, "USD");
+    const cat = (body: Record<string, unknown>) =>
+      any(createTypedResource(ctx.db, "expenseCategories", body)).sourceId as string;
+    const expense = (categorySourceId: string, amount: number) =>
+      createTypedResource(ctx.db, "expenses", {
+        vendor: "Northwind Supplies",
+        amount,
+        date: "2024-05-01",
+        categorySourceId,
+      });
+    return { ...ctx, cat, expense };
+  }
+  const plRow = (r: Report, label: string) =>
+    Number(r.rows.find((x) => x.label === label)?.cells.at(-1) ?? 0);
+
+  // Was a bug: an expense in a category mapped to 5000 Cost of Goods Sold posted to COGS in the
+  // ledger but showed under operating expenses on the P&L, overstating gross profit.
+  it("an expense in a category mapped to the COGS account is a cost of goods sold", () => {
+    const { db, cat, expense } = withCategories();
+    expense(cat({ category: "Materials", accountSourceId: "default-5000" }), 10);
+    const pl = runReport(db, "profit-loss", YEAR);
+    expect(card(pl, "Cost of Goods Sold")).toBe(10);
+    expect(plRow(pl, "Gross Profit")).toBe(90);
+    expect(card(pl, "Net Profit (USD)")).toBe(90);
+    const tb = runReport(db, "trial-balance", { asOf: "2024-12-31" });
+    expect(tb.rows.find((x) => x.label.startsWith("Cost of Goods Sold (5000)"))?.cells[1]).toBe(10);
+  });
+
+  it("a COGS category on the default account is a cost of goods sold", () => {
+    const { db, cat, expense } = withCategories();
+    expense(cat({ category: "Cost of Goods Sold", isCogs: true }), 10);
+    expect(card(runReport(db, "profit-loss", YEAR), "Cost of Goods Sold")).toBe(10);
+  });
+
+  it("a COGS category mapped to an operating expense account follows its account", () => {
+    const { db, cat, expense } = withCategories();
+    expense(cat({ category: "Packaging", isCogs: true, accountSourceId: "default-6000" }), 10);
+    const pl = runReport(db, "profit-loss", YEAR);
+    expect(card(pl, "Cost of Goods Sold")).toBe(0);
+    expect(card(pl, "Total Expenses")).toBe(10);
+  });
+});
+
+describe("retainer summary", () => {
+  // Was a bug: frequencies saved as words ("Monthly") showed as saved, "Every 2 weeks" counted as
+  // monthly, and Total Annualized counted a deleted client's retainer and a stopped one.
+  it("labels saved frequencies and annualizes only the retainers that still bill", () => {
+    const { db, client } = setup();
+    db.insert(schema.clients)
+      .values({ sourceId: "c-gone", organization: "Example Co.", visibilityState: 1, rawJson: {} })
+      .run();
+    const retainer = (title: string, frequency: string, amount: string, v = {}) =>
+      db
+        .insert(schema.retainers)
+        .values({
+          sourceId: title,
+          clientSourceId: client.sourceId,
+          title,
+          status: "active",
+          frequency,
+          startDate: "2024-01-01",
+          amount,
+          currencyCode: "USD",
+          rawJson: {},
+          ...v,
+        })
+        .run();
+    retainer("Monthly", "Monthly", "1000.00");
+    retainer("Fortnightly", "Every 2 weeks", "100.00");
+    retainer("Deleted client", "quarterly", "500.00", { clientSourceId: "c-gone" });
+    retainer("Stopped", "m", "200.00", { status: "stopped" });
+    const r = runReport(db, "retainer-summary", YEAR);
+    const row = (label: string) => r.rows.find((x) => x.label === label)?.cells;
+    expect(row("Monthly")?.[1]).toBe("Every month");
+    expect(row("Fortnightly")?.[1]).toBe("Every 2 weeks");
+    expect(row("Deleted client")?.[1]).toBe("Every 3 months");
+    expect(row("Fortnightly")?.[5]).toBe(2600);
+    expect(row("Deleted client")?.[5]).toBe(0);
+    expect(row("Stopped")?.[5]).toBe(0);
+    expect(r.rows.find((x) => x.kind === "total")?.cells[5]).toBe(14600);
   });
 });

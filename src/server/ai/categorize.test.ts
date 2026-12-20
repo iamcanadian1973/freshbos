@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { expenseCategories, expenses } from "../../db/schema";
+import { eq } from "drizzle-orm";
 import { ensureDefaultExpenseCategories } from "../repositories/expense-categories";
+import { categorizeTransaction, getExpenseCategorizerStats } from "../services/banking-service";
 import { writeSettingsSection } from "../settings-store";
 import { createTestApp } from "../test-utils";
 import {
@@ -15,7 +17,8 @@ import {
   scrubDescription,
   testAiCategorizer,
 } from "./categorize";
-import { configureAiBinding } from "./decider";
+import { configureAiBinding, setWorkersAiLocalOnly } from "./decider";
+import { TEST_BUSINESS, TEST_OWNER } from "../test-utils";
 import type { WorkersAiBinding } from "./decider";
 
 /** Category names the fake model picks for each merchant. Anything else gets "none". */
@@ -103,7 +106,10 @@ function setup(ai: Record<string, unknown> = { provider: "cloudflare" }) {
   return { ...app, deps: { db: app.db, sqlite: app.sqlite }, addExpense, categoryOf, cat };
 }
 
-afterEach(() => configureAiBinding(null));
+afterEach(() => {
+  configureAiBinding(null);
+  setWorkersAiLocalOnly(false);
+});
 
 describe("AI categorization settings", () => {
   it("is off until a provider is chosen", () => {
@@ -161,6 +167,50 @@ describe("AI categorization settings", () => {
   it("requires the AI binding for Workers AI", async () => {
     const { deps } = setup();
     await expect(categorizeExpenses(deps)).rejects.toThrow(/no AI binding/);
+  });
+});
+
+describe("Workers AI status (Settings → AI)", () => {
+  async function ownerStatus() {
+    const t = setup();
+    const res = await t.request("POST", "/api/setup", {
+      business: TEST_BUSINESS,
+      owner: TEST_OWNER,
+    });
+    expect(res.status).toBe(200);
+    return async () => (await t.request("GET", "/api/expenses/ai/status")).json;
+  }
+
+  it("says Workers AI works when the Worker has the binding", async () => {
+    fakeBinding();
+    const status = await ownerStatus();
+    expect(await status()).toMatchObject({ workersAiAvailable: true, workersAiProblem: null });
+  });
+
+  // Was a bug: the local dev server has an AI binding, but without remote bindings every call
+  // fails, and the status said Workers AI was available until a test run failed.
+  it("warns up front on the local dev server without remote bindings", async () => {
+    fakeBinding();
+    setWorkersAiLocalOnly(true);
+    const status = await ownerStatus();
+    const body = await status();
+    expect(body.workersAiAvailable).toBe(false);
+    expect(body.workersAiProblem).toMatch(/FRESHBOS_REMOTE_BINDINGS=1/);
+    expect(body.problem).toMatch(/local development/);
+  });
+
+  it("learns it from the first call that has to run remotely", async () => {
+    configureAiBinding({
+      async run() {
+        throw new Error("Binding AI needs to be run remotely");
+      },
+    });
+    const status = await ownerStatus();
+    expect((await status()).workersAiAvailable).toBe(true);
+    const t = setup();
+    t.addExpense("Acme Hosting");
+    await categorizeExpenses(t.deps).catch(() => undefined);
+    expect((await status()).workersAiAvailable).toBe(false);
   });
 });
 
@@ -395,5 +445,93 @@ describe("provider adapters", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("hidden categories", () => {
+  // Expenses → Manage categories → Hide sets visibility_state 2: the category keeps its expenses but
+  // isn't offered for new ones, so neither the model nor the rule-based categorizer may suggest it.
+  const hide = (db: ReturnType<typeof setup>["db"], id: string) =>
+    db
+      .update(expenseCategories)
+      .set({ visibilityState: 2 })
+      .where(eq(expenseCategories.sourceId, id))
+      .run();
+
+  it("are never offered to the model", async () => {
+    const calls = fakeBinding();
+    const { deps, db, addExpense, cat, categoryOf } = setup();
+    hide(db, cat("Travel"));
+    const flight = addExpense("Globex Air");
+    await categorizeExpenses(deps);
+    const criteria = Object.values(calls[0].inputs.questions.category.criteria as object);
+    expect(criteria).not.toContain("Travel");
+    expect(criteria).toContain("Software & Subscriptions");
+    expect(categoryOf(flight)).toBeNull();
+  });
+
+  it("drop out of suggestions made before they were hidden", async () => {
+    fakeBinding();
+    const { deps, db, addExpense, cat, categoryOf, sqlite, request } = setup({
+      provider: "cloudflare",
+      autoApplyThreshold: 99,
+    });
+    expect(
+      (await request("POST", "/api/setup", { business: TEST_BUSINESS, owner: TEST_OWNER })).status,
+    ).toBe(200);
+    const flight = addExpense("Globex Air");
+    await categorizeExpenses(deps);
+    expect(listSuggestions(sqlite)[0].categoryName).toBe("Travel");
+    hide(db, cat("Travel"));
+    expect(listSuggestions(sqlite)[0]).toMatchObject({
+      categorySourceId: null,
+      categoryName: null,
+    });
+    const accept = (categorySourceId?: string) =>
+      request("POST", `/api/expenses/ai/suggestions/${flight}`, {
+        action: "accept",
+        categorySourceId,
+      });
+    expect((await accept()).status).toBe(404);
+    expect((await accept(cat("Travel"))).status).toBe(404);
+    expect(categoryOf(flight)).toBeNull();
+    expect(listSuggestions(sqlite)).toHaveLength(1);
+    expect((await accept(cat("Office Supplies"))).status).toBe(200);
+    expect(categoryOf(flight)).toBe("Office Supplies");
+  });
+
+  it("are never suggested by the rule-based categorizer, from history or keywords", () => {
+    const { db, addExpense, cat } = setup();
+    for (let i = 0; i < 3; i++) addExpense("Globex Air", { category: "Travel" });
+    expect(categorizeTransaction(db, { merchant: "Globex Air" }).categoryName).toBe("Travel");
+    expect(getExpenseCategorizerStats(db).rulesCount).toBe(1);
+
+    // Takes effect at once, not when the cached merchant model expires.
+    hide(db, cat("Travel"));
+    const after = categorizeTransaction(db, {
+      merchant: "Globex Air",
+      description: "flight hotel",
+    });
+    expect(after.categorySourceId).not.toBe(cat("Travel"));
+    expect(after.categoryName).not.toBe("Travel");
+    expect(getExpenseCategorizerStats(db).sampleRules).toEqual([]);
+  });
+});
+
+describe("categorizer stats", () => {
+  it("count what an AI run just categorized", async () => {
+    fakeBinding();
+    const { deps, db, addExpense } = setup();
+    addExpense("Acme Hosting");
+    addExpense("Globex Air");
+    const before = getExpenseCategorizerStats(db);
+    expect(before).toMatchObject({ uncategorizedExpenses: 2, rulesCount: 0 });
+    await categorizeExpenses(deps);
+    const after = getExpenseCategorizerStats(db);
+    expect(after).toMatchObject({
+      uncategorizedExpenses: 0,
+      categorizedExpenses: 2,
+      rulesCount: 2,
+    });
   });
 });

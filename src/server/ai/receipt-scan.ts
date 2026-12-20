@@ -16,12 +16,18 @@
  * reports why and the caller carries on without it: nothing here ever blocks adding an expense.
  */
 import { chat } from "@tanstack/ai";
-import type { AnyTextAdapter, ContentPart } from "@tanstack/ai";
 import { z } from "zod";
 import type { DatabaseClient } from "../../db/client";
-import { normalizeMoney, parseLocalizedAmount, sumMoney } from "../../shared/money";
+import { moneyScale, parseLocalizedAmount, storedMoney, sumMoney } from "../../shared/money";
 import { readSettings } from "../settings-store";
-import { AI_PROVIDERS, deciderConfigProblem, getAiBinding, isAiProviderId } from "./decider";
+import {
+  AI_PROVIDERS,
+  deciderConfigProblem,
+  getAiBinding,
+  isAiProviderId,
+  isWorkersAiLocalError,
+  WORKERS_AI_LOCAL_MESSAGE,
+} from "./decider";
 import type { AiProviderId, WorkersAiBinding } from "./decider";
 
 /**
@@ -68,6 +74,18 @@ export type ReceiptFields = {
 
 export type ScanResult =
   | { scanned: true; fields: ReceiptFields; provider: AiProviderId; model: string }
+  | { scanned: false; reason: string };
+
+/** What was read off a vendor's bill (an invoice addressed to the business): a receipt's fields plus these. */
+export type BillFields = ReceiptFields & {
+  /** The vendor's invoice or bill number, when printed. */
+  billNumber: string | null;
+  /** YYYY-MM-DD the bill is due, when printed. */
+  dueDate: string | null;
+};
+
+export type BillScanResult =
+  | { scanned: true; fields: BillFields; provider: AiProviderId; model: string }
   | { scanned: false; reason: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -122,6 +140,21 @@ const INSTRUCTIONS = [
   "Use null for anything you can't read. Never guess a total.",
 ].join("\n");
 
+/** Bills are read with the same instructions, plus the bill number and due date. */
+const BILL_INSTRUCTIONS = [
+  "You read bills (invoices a vendor sent to a small business) for its accounts payable.",
+  "Extract these fields from the bill and answer with JSON only:",
+  '- "vendor": the business that issued the bill and is owed the money (not the customer it is addressed to).',
+  '- "billNumber": the bill or invoice number printed on it, or null.',
+  '- "date": the issue date as YYYY-MM-DD.',
+  '- "dueDate": the payment due date as YYYY-MM-DD, or null if none is printed.',
+  '- "total": the total amount due, including tax, as a number without currency symbols.',
+  '- "tax": the total tax charged (sum of all tax lines) as a number, or null if none is shown.',
+  '- "taxName": the tax label printed on the bill (for example "VAT", "GST", "HST", "Sales tax"), or null.',
+  '- "currency": the ISO 4217 currency code (for example "USD", "EUR", "CAD"), inferred from symbols and the address if it is not printed.',
+  "Use null for anything you can't read. Never guess a total.",
+].join("\n");
+
 /** JSON Schema for the answer (Workers AI JSON mode). */
 const RECEIPT_JSON_SCHEMA = {
   type: "object",
@@ -136,6 +169,16 @@ const RECEIPT_JSON_SCHEMA = {
   required: ["vendor", "date", "total", "tax", "taxName", "currency"],
 };
 
+const BILL_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    ...RECEIPT_JSON_SCHEMA.properties,
+    billNumber: { type: ["string", "null"] },
+    dueDate: { type: ["string", "null"] },
+  },
+  required: [...RECEIPT_JSON_SCHEMA.required, "billNumber", "dueDate"],
+};
+
 /** The same shape for TanStack AI's structured output. */
 const ReceiptOutputSchema = z.object({
   vendor: z.string().nullable(),
@@ -146,7 +189,13 @@ const ReceiptOutputSchema = z.object({
   currency: z.string().nullable(),
 });
 
-function amountOf(value: unknown): string | null {
+const BillOutputSchema = ReceiptOutputSchema.extend({
+  billNumber: z.string().nullable(),
+  dueDate: z.string().nullable(),
+});
+
+/** An amount read off a receipt, in the receipt currency's decimals (3 for KWD, #460). */
+function amountOf(value: unknown, currency?: string | null): string | null {
   if (value === null || value === undefined || value === "") return null;
   const text = typeof value === "number" ? String(value) : str(value);
   const parsed =
@@ -156,7 +205,7 @@ function amountOf(value: unknown): string | null {
   if (parsed === null) return null;
   const n = Number(parsed);
   if (!Number.isFinite(n) || n < 0 || n >= 1e9) return null;
-  return normalizeMoney(parsed);
+  return storedMoney(parsed, currency);
 }
 
 function dateOf(value: unknown): string | null {
@@ -178,12 +227,14 @@ export function normalizeReceipt(raw: unknown): ReceiptFields {
     str(r.vendor ?? r.merchant)
       .replaceAll(/\s+/g, " ")
       .slice(0, 200) || null;
-  let total = amountOf(r.total ?? r.amount);
-  const tax = amountOf(r.tax ?? r.taxAmount);
-  const subtotal = amountOf(r.subtotal);
-  if (total === null && subtotal !== null) total = sumMoney([subtotal, tax ?? "0"]);
-  if (total !== null && Number(total) === 0) total = null;
   const currency = str(r.currency ?? r.currencyCode).toUpperCase();
+  const code = /^[A-Z]{3}$/.test(currency) ? currency : null;
+  let total = amountOf(r.total ?? r.amount, code);
+  const tax = amountOf(r.tax ?? r.taxAmount, code);
+  const subtotal = amountOf(r.subtotal, code);
+  if (total === null && subtotal !== null)
+    total = sumMoney([subtotal, tax ?? "0"], moneyScale(code));
+  if (total !== null && Number(total) === 0) total = null;
   return {
     vendor,
     date: dateOf(r.date),
@@ -191,8 +242,34 @@ export function normalizeReceipt(raw: unknown): ReceiptFields {
     // A tax larger than the total is a misread.
     tax: tax !== null && total !== null && Number(tax) >= Number(total) ? null : tax,
     taxName: str(r.taxName).slice(0, 100) || null,
-    currency: /^[A-Z]{3}$/.test(currency) ? currency : null,
+    currency: code,
   };
+}
+
+/** A due date: a real date, within a few years either side of today (due dates are often ahead). */
+function dueDateOf(value: unknown): string | null {
+  const text = str(value);
+  const m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(text);
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const date = new Date(Date.UTC(y, mo - 1, d));
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d)
+    return null;
+  if (y < 1990 || date.getTime() > Date.now() + 3 * 366 * 86_400_000) return null;
+  return date.toISOString().slice(0, 10);
+}
+
+/** Cleans a bill reading: the receipt fields, a bill number and a due date not before the issue date. */
+export function normalizeBill(raw: unknown): BillFields {
+  const r = isRecord(raw) ? raw : {};
+  const base = normalizeReceipt(r);
+  const billNumber =
+    str(r.billNumber ?? r.invoiceNumber ?? r.number)
+      .replaceAll(/\s+/g, " ")
+      .slice(0, 100) || null;
+  let dueDate = dueDateOf(r.dueDate ?? r.due_date);
+  if (dueDate && base.date && dueDate < base.date) dueDate = null;
+  return { ...base, billNumber, dueDate };
 }
 
 /** Pulls the JSON object out of a model reply (plain JSON, a ```json block or prose around it). */
@@ -245,16 +322,26 @@ async function pdfText(binding: WorkersAiBinding, file: ReceiptFile): Promise<st
   return text.slice(0, 20_000);
 }
 
+/** What to read: a receipt (for an expense) or a vendor's bill. */
+type DocumentKind = "receipt" | "bill";
+
+const PROMPTS = {
+  receipt: { instructions: INSTRUCTIONS, json: RECEIPT_JSON_SCHEMA, output: ReceiptOutputSchema },
+  bill: { instructions: BILL_INSTRUCTIONS, json: BILL_JSON_SCHEMA, output: BillOutputSchema },
+} as const;
+
 async function readWithWorkersAi(
   binding: WorkersAiBinding,
   model: string,
   file: ReceiptFile,
+  kind: DocumentKind = "receipt",
 ): Promise<unknown> {
+  const { instructions, json } = PROMPTS[kind];
   const content =
     file.mediaType === "application/pdf"
-      ? `${INSTRUCTIONS}\n\nReceipt text:\n${await pdfText(binding, file)}`
+      ? `${instructions}\n\n${kind === "bill" ? "Bill" : "Receipt"} text:\n${await pdfText(binding, file)}`
       : [
-          { type: "text", text: INSTRUCTIONS },
+          { type: "text", text: instructions },
           {
             type: "image_url",
             image_url: { url: `data:${file.mediaType};base64,${toBase64(file.bytes)}` },
@@ -262,42 +349,83 @@ async function readWithWorkersAi(
         ];
   const reply = await binding.run(model, {
     messages: [{ role: "user", content }],
-    response_format: { type: "json_schema", json_schema: RECEIPT_JSON_SCHEMA },
+    response_format: { type: "json_schema", json_schema: json },
     temperature: 0,
     max_tokens: 400,
   });
   return parseJsonReply(reply);
 }
 
-async function textAdapter(cfg: ReceiptScanConfig): Promise<AnyTextAdapter> {
+/**
+ * Output cap for OpenAI, Gemini and OpenRouter scans. Their limits include
+ * reasoning tokens, so 400 could run out before any JSON was written.
+ */
+export const SCAN_MAX_TOKENS = 2000;
+
+async function readWithTanstack(
+  cfg: ReceiptScanConfig,
+  file: ReceiptFile,
+  kind: DocumentKind = "receipt",
+): Promise<unknown> {
+  const { instructions, output } = PROMPTS[kind];
+  const source = { type: "data" as const, value: toBase64(file.bytes), mimeType: file.mediaType };
+  const attachment =
+    file.mediaType === "application/pdf"
+      ? ({ type: "document", source } as const)
+      : ({ type: "image", source } as const);
+  const common = {
+    threadId: crypto.randomUUID(),
+    messages: [
+      {
+        role: "user" as const,
+        content: [{ type: "text" as const, content: instructions }, attachment],
+      },
+    ],
+    outputSchema: output,
+    // The default scan models think before they answer, and their token limit
+    // counts that thinking. Keep it short so the JSON fits under the cap.
+    reasoning: { level: "low" as const, summary: false },
+  };
   const key = cfg.apiKey ?? "";
   switch (cfg.provider) {
     case "openai": {
       const { createOpenaiChat } = await import("@tanstack/ai-openai");
-      return createOpenaiChat(cfg.model as never, key) as unknown as AnyTextAdapter;
+      return chat({
+        ...common,
+        adapter: createOpenaiChat(cfg.model as Parameters<typeof createOpenaiChat>[0], key),
+        modelOptions: { max_output_tokens: SCAN_MAX_TOKENS },
+      });
     }
     case "gemini": {
       const { createGeminiChat } = await import("@tanstack/ai-gemini");
-      return createGeminiChat(cfg.model as never, key) as unknown as AnyTextAdapter;
+      return chat({
+        ...common,
+        adapter: createGeminiChat(cfg.model as Parameters<typeof createGeminiChat>[0], key),
+        modelOptions: { maxOutputTokens: SCAN_MAX_TOKENS },
+      });
     }
     case "openrouter": {
-      const { createOpenRouterText } = await import("@tanstack/ai-openrouter");
-      return createOpenRouterText(cfg.model as never, key) as unknown as AnyTextAdapter;
+      const { createOpenRouterText, createOpenRouterResponsesText } =
+        await import("@tanstack/ai-openrouter");
+      // OpenRouter's chat adapter rejects inline PDFs. Responses accepts the file data.
+      if (attachment.type === "document")
+        return chat({
+          ...common,
+          adapter: createOpenRouterResponsesText(
+            cfg.model as Parameters<typeof createOpenRouterResponsesText>[0],
+            key,
+          ),
+          modelOptions: { maxOutputTokens: SCAN_MAX_TOKENS },
+        });
+      return chat({
+        ...common,
+        adapter: createOpenRouterText(cfg.model as Parameters<typeof createOpenRouterText>[0], key),
+        modelOptions: { maxCompletionTokens: SCAN_MAX_TOKENS },
+      });
     }
     default:
       throw new Error(`${AI_PROVIDERS[cfg.provider].label} can't read images.`);
   }
-}
-
-async function readWithTanstack(cfg: ReceiptScanConfig, file: ReceiptFile): Promise<unknown> {
-  const source = { type: "data" as const, value: toBase64(file.bytes), mimeType: file.mediaType };
-  const attachment: ContentPart =
-    file.mediaType === "application/pdf" ? { type: "document", source } : { type: "image", source };
-  return chat({
-    adapter: await textAdapter(cfg),
-    messages: [{ role: "user", content: [{ type: "text", text: INSTRUCTIONS }, attachment] }],
-    outputSchema: ReceiptOutputSchema,
-  } as never);
 }
 
 /** Reads a receipt with the configured provider. Throws on provider errors. */
@@ -337,12 +465,37 @@ export async function scanReceipt(db: DatabaseClient, file: ReceiptFile): Promis
     return { scanned: true, fields, provider: config.provider, model: config.model };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    if (/needs to be run remotely/i.test(message))
-      return {
-        scanned: false,
-        reason:
-          "Workers AI isn't available in local development. Restart `pnpm run dev` with FRESHBOS_REMOTE_BINDINGS=1, or choose a provider that uses an API key.",
-      };
+    if (isWorkersAiLocalError(err)) return { scanned: false, reason: WORKERS_AI_LOCAL_MESSAGE };
     return { scanned: false, reason: `The receipt couldn't be read: ${message.slice(0, 300)}` };
+  }
+}
+
+/** Reads a vendor's bill with the configured provider. Throws on provider errors. */
+export async function readBill(cfg: ReceiptScanConfig, file: ReceiptFile): Promise<BillFields> {
+  if (cfg.provider === "cloudflare") {
+    const binding = getAiBinding();
+    if (!binding) throw new Error("This Worker has no AI binding.");
+    return normalizeBill(await readWithWorkersAi(binding, cfg.model, file, "bill"));
+  }
+  return normalizeBill(await readWithTanstack(cfg, file, "bill"));
+}
+
+/**
+ * Scans a vendor's bill (Bills → New Bill → Scan a bill). Same provider, model and opt-in as receipt
+ * scanning (Settings → AI → Receipt scanning): a bill is sent to the provider only when receipts are.
+ * Never throws, like `scanReceipt`.
+ */
+export async function scanBill(db: DatabaseClient, file: ReceiptFile): Promise<BillScanResult> {
+  const { config, problem } = resolveReceiptScanConfig(db);
+  if (!config || problem) return { scanned: false, reason: problem ?? "Receipt scanning is off." };
+  const fileProblem = fileScanProblem(file);
+  if (fileProblem) return { scanned: false, reason: fileProblem.replace("receipts", "bills") };
+  try {
+    const fields = await readBill(config, file);
+    return { scanned: true, fields, provider: config.provider, model: config.model };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (isWorkersAiLocalError(err)) return { scanned: false, reason: WORKERS_AI_LOCAL_MESSAGE };
+    return { scanned: false, reason: `The bill couldn't be read: ${message.slice(0, 300)}` };
   }
 }

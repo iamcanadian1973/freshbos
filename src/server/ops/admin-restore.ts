@@ -8,16 +8,19 @@
  *   2. `rows`: the rows, a batch at a time, inserted into the staging tables with bound parameters
  *      (binary values never become SQL text, so no statement comes near the 100 KB limit).
  *   3. `commit`: checks every table got all of its rows, then in ONE transaction clears the live
- *      tables, copies the staged rows in and drops the staging tables. If any of it fails the
- *      transaction rolls back and the live data is untouched.
+ *      tables, copies the staged rows in, runs any migrations the backup predates and drops the
+ *      staging tables. If any of it fails the transaction rolls back and the live data is untouched.
  *
  * Until `commit`, the live data is never touched: a backup that can't be loaded (unknown table or
  * column, bad value, missing rows, an interrupted upload) leaves the target exactly as it was.
  */
 import { z } from "zod";
 import type { SqliteDatabase } from "../../db/d1-adapter";
+import { migrateDatabase } from "../../db/migrations";
 import { RESTORE_CLEARED_TABLES } from "../../scripts/lib/backup-file";
-import { appTables, RESTORE_TABLE_PREFIX } from "./admin";
+import type { AppServices } from "../app-context";
+import { clearMerchantModelCache } from "../services/banking-service";
+import { appTables, BACKUP_EXCLUDED_TABLES, backupRowWhere, RESTORE_TABLE_PREFIX } from "./admin";
 import { defineOp, OpError } from "./types";
 import { APP_NAME } from "../../shared/app-info";
 
@@ -65,6 +68,36 @@ function columnsOf(sqlite: SqliteDatabase, table: string): string[] {
   ).map((c) => c.name);
 }
 
+/**
+ * `names` ordered parents first: a table comes after every table its foreign keys reference
+ * (`PRAGMA foreign_key_list`). Inserts run in this order, deletes in reverse. (Alphabetical order
+ * deleted oauth_refresh_token before oauth_access_token, which references it: #116.) Ties, and
+ * tables in a reference cycle, keep alphabetical order.
+ */
+export function foreignKeyOrder(sqlite: SqliteDatabase, names: string[]): string[] {
+  const set = new Set(names);
+  const parents = new Map<string, Set<string>>();
+  for (const name of set) {
+    const refs = (
+      sqlite.prepare(`PRAGMA foreign_key_list(${ident(name)})`).all() as Array<{ table: string }>
+    )
+      .map((r) => r.table)
+      .filter((t) => t !== name && set.has(t));
+    parents.set(name, new Set(refs));
+  }
+  const ordered: string[] = [];
+  const done = new Set<string>();
+  const remaining = [...set].sort();
+  while (remaining.length) {
+    const i = remaining.findIndex((n) => [...parents.get(n)!].every((p) => done.has(p)));
+    // A cycle: take the first table left.
+    const [next] = remaining.splice(i < 0 ? 0 : i, 1);
+    ordered.push(next!);
+    done.add(next!);
+  }
+  return ordered;
+}
+
 /** Drops every staging table (an unfinished or finished restore). */
 function dropStaging(sqlite: SqliteDatabase): void {
   const names = (
@@ -98,6 +131,16 @@ function stagedCount(sqlite: SqliteDatabase, table: string): number {
   return Number(row.n);
 }
 
+/**
+ * The backup's tables a restore loads: every table but those a backup leaves out
+ * (BACKUP_EXCLUDED_TABLES: sessions, connected apps, push keys, off-site backup settings, ...),
+ * which belong to this install. A real backup never has them; a hand-made one's are ignored, so
+ * they keep this install's rows (the ones a restore clears, ALWAYS_CLEARED, are still cleared).
+ */
+export function restorablePlan(plan: RestorePlan): RestorePlan {
+  return plan.filter((t) => !BACKUP_EXCLUDED_TABLES.has(t.name));
+}
+
 /** Checks the backup's tables and columns against this database. Throws 400 with every problem. */
 function validatePlan(sqlite: SqliteDatabase, plan: RestorePlan): void {
   const known = new Set(appTables(sqlite));
@@ -106,6 +149,7 @@ function validatePlan(sqlite: SqliteDatabase, plan: RestorePlan): void {
   for (const t of plan) {
     if (seen.has(t.name)) problems.push(`table '${t.name}' is listed twice`);
     seen.add(t.name);
+    if (BACKUP_EXCLUDED_TABLES.has(t.name)) continue;
     if (!known.has(t.name)) {
       problems.push(`table '${t.name}' doesn't exist here`);
       continue;
@@ -128,8 +172,23 @@ function validatePlan(sqlite: SqliteDatabase, plan: RestorePlan): void {
 export const restore = defineOp({
   access: "admin",
   input: RestoreInput,
-  run: ({ sqlite }, input) => runRestore(sqlite, input),
+  run: async ({ sqlite, services }, input) => {
+    const result = runRestore(sqlite, input);
+    if (input.step === "commit") await forgetRestoredCaches(services);
+    return result;
+  },
 });
+
+/**
+ * After a restore commits: drops in-memory caches built from the replaced data, so nothing keeps
+ * serving the old values, and hands the restored members' sign-in data (passwords, two-factor,
+ * access tokens) to the directory, signing them out. Both restore paths call it: this op and
+ * Settings → Backups (src/server/ops/backups.ts).
+ */
+export async function forgetRestoredCaches(services: AppServices): Promise<void> {
+  clearMerchantModelCache(services.db);
+  await services.identity.afterRestore();
+}
 
 /** One step of a restore (also Settings → Backups, src/server/ops/backups.ts). */
 export function runRestore(sqlite: SqliteDatabase, input: RestoreInput) {
@@ -140,6 +199,7 @@ export function runRestore(sqlite: SqliteDatabase, input: RestoreInput) {
 
   if (input.step === "start") {
     validatePlan(sqlite, input.tables);
+    const tables = restorablePlan(input.tables);
     const restoreId = crypto.randomUUID();
     sqlite.transaction(() => {
       dropStaging(sqlite);
@@ -148,8 +208,8 @@ export function runRestore(sqlite: SqliteDatabase, input: RestoreInput) {
         .run();
       sqlite
         .prepare(`INSERT INTO ${ident(STATE_TABLE)} (id, plan) VALUES (?, ?)`)
-        .run(restoreId, JSON.stringify(input.tables));
-      for (const t of input.tables) {
+        .run(restoreId, JSON.stringify(tables));
+      for (const t of tables) {
         if (!t.columns.length) continue;
         // Untyped columns: values are kept exactly as sent and converted only when copied in.
         sqlite
@@ -165,6 +225,9 @@ export function runRestore(sqlite: SqliteDatabase, input: RestoreInput) {
   const plan = loadPlan(sqlite, input.restoreId);
 
   if (input.step === "rows") {
+    // A table a backup leaves out: its rows are dropped (see restorablePlan).
+    if (BACKUP_EXCLUDED_TABLES.has(input.table))
+      return { ok: true as const, step: input.step, staged: 0 };
     const table = plan.find((t) => t.name === input.table);
     if (!table) throw new OpError(400, `Table '${input.table}' isn't part of this restore`);
     const allowed = new Set(table.columns);
@@ -204,24 +267,34 @@ export function runRestore(sqlite: SqliteDatabase, input: RestoreInput) {
       `The backup didn't finish uploading (nothing was changed): ${missing.slice(0, 10).join(", ")}`,
     );
   const existing = new Set(appTables(sqlite));
-  // Cleared first: they reference tables in the plan (Better Auth users, connected apps).
-  const clear = [
-    ...ALWAYS_CLEARED.filter((n) => existing.has(n) && !plan.some((t) => t.name === n)),
-    ...[...plan].reverse().map((t) => t.name),
-  ];
+  // Parents first, by foreign keys: children are deleted before the rows they reference, and
+  // parents are inserted before the rows that reference them.
+  const order = foreignKeyOrder(sqlite, [
+    ...new Set([...ALWAYS_CLEARED.filter((n) => existing.has(n)), ...plan.map((t) => t.name)]),
+  ]);
+  const byName = new Map(plan.map((t) => [t.name, t]));
+  const inserts = order.flatMap((name) => byName.get(name) ?? []);
   let rows = 0;
+  let migrated: string[] = [];
   try {
     sqlite.transaction(() => {
-      for (const name of clear) sqlite.prepare(`DELETE FROM ${ident(name)}`).run();
-      for (const t of plan) {
+      // Rows a backup leaves out (backupRowWhere) are kept, and never taken from the backup.
+      for (const name of [...order].reverse())
+        sqlite.prepare(`DELETE FROM ${ident(name)} WHERE ${backupRowWhere(name)}`).run();
+      for (const t of inserts) {
         if (!t.columns.length || !t.rows) continue;
         const cols = t.columns.map(ident).join(", ");
         rows += sqlite
           .prepare(
-            `INSERT OR REPLACE INTO ${ident(t.name)} (${cols}) SELECT ${cols} FROM ${ident(stagingTable(t.name))} ORDER BY rowid`,
+            `INSERT OR REPLACE INTO ${ident(t.name)} (${cols}) SELECT ${cols} FROM ${ident(stagingTable(t.name))} WHERE ${backupRowWhere(t.name)} ORDER BY rowid`,
           )
           .run().changes;
       }
+      // A backup from an older Freshbos rolls schema_migrations back with its data: migrate it now,
+      // in the same transaction, so no request ever reads or writes the restored rows in an old
+      // shape (a later start-up would otherwise migrate rows saved since, a second time). Migrations
+      // are safe to re-run on the current schema; if one fails, the whole restore rolls back.
+      migrated = migrateDatabase(sqlite, { transaction: false });
       dropStaging(sqlite);
     })();
   } catch (err) {
@@ -231,5 +304,5 @@ export function runRestore(sqlite: SqliteDatabase, input: RestoreInput) {
       `Restore failed and was rolled back (nothing was changed): ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  return { ok: true as const, step: input.step, tables: plan.length, rows };
+  return { ok: true as const, step: input.step, tables: plan.length, rows, migrated };
 }

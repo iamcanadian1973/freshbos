@@ -190,14 +190,55 @@ export function revokeClientPortalSession(sqlite: SqlLike, token: string | null 
     .run(nowIso(), sha256Hex(token));
 }
 
+/**
+ * The client portal cookie's name for a business: business #1 keeps `freshbos_client_portal`;
+ * another business adds its id, since one person can be a client of two businesses.
+ */
+export function clientPortalCookieName(businessId: string | null): string {
+  return businessId ? `${CLIENT_PORTAL_COOKIE_NAME}_${businessId}` : CLIENT_PORTAL_COOKIE_NAME;
+}
+
 /** Reads the client portal cookie (exact name; the staff cookie is never accepted). */
-export function parseClientPortalCookie(cookie: string | null | undefined): string | null {
+export function parseClientPortalCookie(
+  cookie: string | null | undefined,
+  name = CLIENT_PORTAL_COOKIE_NAME,
+): string | null {
   if (!cookie) return null;
-  const match = cookie.match(/(?:^|;\s*)freshbos_client_portal=([^;]+)/);
+  const match = cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
   if (!match?.[1]) return null;
   try {
     return decodeURIComponent(match[1].trim());
   } catch {
     return null;
   }
+}
+
+/**
+ * Ends every session and unused sign-in link of `email` for one client (a team member was removed).
+ * Their next request fails anyway, because the address no longer belongs to the client; this makes
+ * it immediate and clears the links.
+ */
+export function revokeClientPortalAccess(
+  sqlite: SqlLike,
+  clientSourceId: string,
+  email: string,
+): void {
+  sqlite
+    .prepare(
+      "UPDATE client_portal_sessions SET revoked_at = ? WHERE client_source_id = ? AND email = ? AND revoked_at IS NULL",
+    )
+    .run(nowIso(), clientSourceId, email);
+  sqlite
+    .prepare("DELETE FROM client_portal_tokens WHERE client_source_id = ? AND email = ?")
+    .run(clientSourceId, email);
+}
+
+/** Moves sessions and sign-in links from one client to another (merging two clients). */
+export function moveClientPortalRows(sqlite: SqlLike, fromClient: string, toClient: string): void {
+  sqlite
+    .prepare("UPDATE client_portal_sessions SET client_source_id = ? WHERE client_source_id = ?")
+    .run(toClient, fromClient);
+  sqlite
+    .prepare("UPDATE client_portal_tokens SET client_source_id = ? WHERE client_source_id = ?")
+    .run(toClient, fromClient);
 }

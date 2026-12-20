@@ -40,3 +40,63 @@ describe("reportRangeError", () => {
     expect(reportRangeError("", "2026-03-01")).toMatch(/valid start date/);
   });
 });
+
+describe("General Ledger account drill-down", () => {
+  it("keeps an account id and drops anything else", () => {
+    expect(validateReportSearch({ account: "default-6000" })).toEqual({ account: "default-6000" });
+    expect(validateReportSearch({ account: "12" })).toEqual({ account: "12" });
+    expect(validateReportSearch({ account: "<script>" })).toEqual({});
+  });
+});
+
+describe("Audit Log for one record", () => {
+  it("keeps a resource:id record filter and drops anything else", () => {
+    expect(validateReportSearch({ record: "invoices:12" })).toEqual({ record: "invoices:12" });
+    expect(validateReportSearch({ record: "invoices" })).toEqual({});
+    expect(validateReportSearch({ record: "invoices:1 or 1=1" })).toEqual({});
+  });
+});
+
+describe("a project's own report", () => {
+  it("keeps a project id and drops anything else", () => {
+    expect(validateReportSearch({ project: "42" })).toEqual({ project: "42" });
+    expect(validateReportSearch({ project: 42 })).toEqual({ project: "42" });
+    expect(validateReportSearch({ project: "1; drop" })).toEqual({});
+  });
+});
+
+describe("report presets and filters (#962)", () => {
+  it("keeps the month, quarter, week and As Of presets", () => {
+    for (const preset of [
+      "thisMonth",
+      "lastMonth",
+      "thisQuarter",
+      "lastQuarter",
+      "thisWeek",
+      "lastWeek",
+      "today",
+      "endOfLastMonth",
+      "endOfLastQuarter",
+      "endOfLastYear",
+    ])
+      expect(validateReportSearch({ preset })).toEqual({ preset });
+    expect(validateReportSearch({ preset: "nextDecade" })).toEqual({});
+  });
+
+  it("keeps clients, group by and the sort column", () => {
+    expect(validateReportSearch({ clients: "c1,c-2", groupBy: "client" })).toEqual({
+      clients: "c1,c-2",
+      groupBy: "client",
+    });
+    expect(validateReportSearch({ clients: "c1,,c2", groupBy: "a b" })).toEqual({});
+    expect(validateReportSearch({ sort: "total", order: "desc" })).toEqual({
+      sort: "total",
+      order: "desc",
+    });
+    expect(validateReportSearch({ sort: "total", order: "sideways" })).toEqual({
+      sort: "total",
+      order: "asc",
+    });
+    expect(validateReportSearch({ order: "desc" })).toEqual({});
+  });
+});

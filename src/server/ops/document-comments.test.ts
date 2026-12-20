@@ -5,6 +5,7 @@ import { createTeamMemberRecord } from "../services/auth-service";
 import {
   createSession,
   getOrCreatePublicToken,
+  resetDurableRateLimit,
   resetRateLimit,
   SESSION_COOKIE_NAME,
 } from "../services/auth-store";
@@ -12,6 +13,7 @@ import {
   CLIENT_PORTAL_COOKIE_NAME,
   createClientPortalSession,
 } from "../services/client-portal-store";
+import { resolveShareLinks } from "../notifications/notification-emails";
 import { configureEmailBinding } from "../services/email-service";
 import type { EmailBinding } from "../services/email-service";
 import { writeSettingsSection } from "../settings-store";
@@ -141,7 +143,7 @@ async function setup(opts: { email?: boolean; stripe?: boolean } = {}) {
       { email: `${role}@example.com`, firstName: role, role },
       { status: "Active" },
     );
-    return `${SESSION_COOKIE_NAME}=${encodeURIComponent(createSession(t.sqlite, member.userSourceId).token)}`;
+    return t.sessionCookie(member.userSourceId);
   };
   const outbox = () => t.db.select().from(schema.notificationEmails).all();
   const comments = () => t.db.select().from(schema.documentComments).all();
@@ -212,11 +214,11 @@ describe("comments from the share page", () => {
     expect(limited.status).toBe(429);
     expect(limited.json.code).toBe("rate_limited");
     // Per document, across addresses.
-    resetRateLimit(`comment-doc:invoice:a1`);
+    resetRateLimit(s.t.sqlite, `comment-doc:invoice:a1`);
     for (let i = 0; i < 20; i++)
       expect((await s.call("POST", path, { body: `m${i}` })).status).toBe(200);
     expect((await s.call("POST", path, { body: "one more" })).status).toBe(429);
-    resetRateLimit(`comment-doc:invoice:a1`);
+    resetRateLimit(s.t.sqlite, `comment-doc:invoice:a1`);
   });
 });
 
@@ -285,6 +287,73 @@ describe("comments in the client portal", () => {
   });
 });
 
+describe("a document moved to another client", () => {
+  it("stops the first client's link working and hides their comments from the new client", async () => {
+    const s = await setup();
+    for (const [kind, id, token] of [
+      ["invoice", "a1", s.tokens.a1],
+      ["estimate", "e1", s.tokens.e1],
+    ] as const) {
+      const plural = `${kind}s`;
+      expect(
+        (
+          await s.call("POST", `/api/public/${plural}/${token}/comments`, {
+            body: "Our PO number is on the way.",
+          })
+        ).status,
+      ).toBe(200);
+      await s.staff("POST", `/api/${plural}/${id}/comments`, { body: "Thanks." });
+
+      const moved = await s.staff("PUT", `/api/resources/${plural}/${id}`, {
+        clientSourceId: "c-globex",
+      });
+      expect(moved.status, JSON.stringify(moved.json)).toBe(200);
+
+      // The first client's link no longer opens the document or its thread.
+      expect((await s.call("GET", `/api/public/${plural}/${token}`)).status, kind).toBe(404);
+      expect((await s.call("GET", `/api/public/${plural}/${token}/comments`)).status, kind).toBe(
+        404,
+      );
+      expect(
+        (await s.call("POST", `/api/public/${plural}/${token}/comments`, { body: "Hi" })).status,
+        kind,
+      ).toBe(404);
+
+      // The new client gets a new link, and sees only what was said since the move.
+      const fresh = getOrCreatePublicToken(s.t.sqlite, kind, id);
+      expect(fresh).not.toBe(token);
+      expect((await s.call("GET", `/api/public/${plural}/${fresh}/comments`)).json.data).toEqual(
+        [],
+      );
+      const portal = await s.call(
+        "GET",
+        `/api/portal/comments?kind=${kind}&token=${fresh}`,
+        undefined,
+        { cookie: s.globex },
+      );
+      expect(portal.status).toBe(200);
+      expect(portal.json.data).toEqual([]);
+      await s.staff("POST", `/api/${plural}/${id}/comments`, { body: "Moved to your account." });
+      expect(
+        (await s.call("GET", `/api/public/${plural}/${fresh}/comments`)).json.data.map(
+          (c: { body: string }) => c.body,
+        ),
+      ).toEqual(["Moved to your account."]);
+
+      // The team keeps the whole thread.
+      expect((await s.staff("GET", `/api/${plural}/${id}/comments`)).json.data).toHaveLength(3);
+    }
+  });
+
+  it("keeps the link when a save leaves the client as it was", async () => {
+    const s = await setup();
+    expect(
+      (await s.staff("PUT", "/api/resources/invoices/a1", { clientSourceId: "c-acme" })).status,
+    ).toBe(200);
+    expect((await s.call("GET", `/api/public/invoices/${s.tokens.a1}`)).status).toBe(200);
+  });
+});
+
 describe("comments in the app", () => {
   it("shows the thread to the team with who wrote what, and posts replies", async () => {
     const s = await setup();
@@ -336,11 +405,18 @@ describe("comment notifications", () => {
     });
     expect(mail.body).toContain("> Please resend the PDF.");
     expect(mail.body).toContain("https://books.example.com/invoices/a1");
-    expect(mail.body).toContain("A client comments on an invoice or estimate");
+    expect(mail.body).toContain('"A client comments on an invoice" is on');
 
     writeSettingsSection(s.t.db, "notifications", { clientComment: false });
     await s.call("POST", `/api/public/invoices/${s.tokens.a1}/comments`, { body: "Again" });
     expect(s.outbox()).toHaveLength(1);
+
+    // Estimates have their own switch (#353), which follows the old one until it's set.
+    await s.call("POST", `/api/public/estimates/${s.tokens.e1}/comments`, { body: "Muted" });
+    expect(s.outbox()).toHaveLength(1);
+    writeSettingsSection(s.t.db, "notifications", { estimateComment: true });
+    await s.call("POST", `/api/public/estimates/${s.tokens.e1}/comments`, { body: "Heard" });
+    expect(s.outbox().map((m) => m.subject)).toContain("Acme Inc. commented on estimate E-1");
   });
 
   it("emails the client about the team's reply, in the client's language, with the document's link", async () => {
@@ -360,7 +436,11 @@ describe("comment notifications", () => {
     });
     expect(mail.body).toMatch(/^Bonjour Ada,/);
     expect(mail.body).toContain("Merci, c'est noté.");
-    expect(mail.body).toContain(`https://books.example.com/view/invoice/${s.tokens.a1}`);
+    // The share link is put in when the email is sent, never stored (see resolveShareLinks).
+    expect(mail.body).not.toContain(s.tokens.a1);
+    expect(resolveShareLinks(s.t.db, mail.body).sent).toContain(
+      `Voir la conversation et répondre : https://books.example.com/view/invoice/${s.tokens.a1}`,
+    );
   });
 
   it("queues nothing when email isn't set up", async () => {
@@ -433,7 +513,7 @@ describe("the sign-in email", () => {
       .set({ language: "de" })
       .where(eq(schema.clients.sourceId, "c-acme"))
       .run();
-    resetRateLimit("portal-link-email:ap@acme.example.com");
+    resetDurableRateLimit(s.t.sqlite, "portal-link-email:ap@acme.example.com");
     expect(
       (await s.call("POST", "/api/portal/request-link", { email: "ap@acme.example.com" })).status,
     ).toBe(200);
