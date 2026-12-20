@@ -48,6 +48,7 @@ import {
 import type { FetchLike, FreshBooksHosts } from "./client";
 import { CredentialsUnavailableError, loadCredentials, saveTokens } from "./store";
 import type { FreshBooksCredentials } from "./store";
+import { APP_NAME } from "../../shared/app-info";
 
 /** Consecutive retryable failures before the job stops as "failed". */
 export const MAX_ATTEMPTS = 8;
@@ -817,7 +818,7 @@ function addBatch(state: StepState, resource: ResourceProgress, result: BatchRes
     state.errors.push({
       at,
       step: resource.label,
-      message: `Not imported, because records created in Freshbos already use these ids: ${result.conflicts.slice(0, 20).join(", ")}${result.conflicts.length > 20 ? ", …" : ""}`,
+      message: `Not imported, because records created in ${APP_NAME} already use these ids: ${result.conflicts.slice(0, 20).join(", ")}${result.conflicts.length > 20 ? ", …" : ""}`,
     });
   }
 }

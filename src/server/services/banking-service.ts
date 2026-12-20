@@ -9,7 +9,7 @@ import {
   expenses,
   expenseTaxes,
 } from "../../db/schema";
-import { APP_NAME } from "../../shared/app-info";
+import { APP_ID, APP_NAME } from "../../shared/app-info";
 import { EMPTY_BUSINESS_PROFILE, todayISO } from "../../shared/business";
 import { formatMinor, inclusiveTaxMinor, normalizeMoney, parseMinor } from "../../shared/money";
 import { countryToCode } from "../../shared/countries";
@@ -1985,7 +1985,7 @@ export async function createPlaidLinkToken(db: DatabaseClient, _input?: unknown)
   const data = await plaidPost(baseUrl, "/link/token/create", {
     client_id: clientId,
     secret,
-    user: { client_user_id: `${slugify(APP_NAME)}-${defaults.businessSourceId ?? "business"}` },
+    user: { client_user_id: `${APP_ID}-${defaults.businessSourceId ?? "business"}` },
     client_name: defaults.businessName || APP_NAME,
     products: ["transactions"],
     country_codes: plaidCountryCodes(defaults),

@@ -19,6 +19,7 @@ import type { SqliteDatabase } from "../../db/d1-adapter";
 import { RESTORE_CLEARED_TABLES } from "../../scripts/lib/backup-file";
 import { appTables, RESTORE_TABLE_PREFIX } from "./admin";
 import { defineOp, OpError } from "./types";
+import { APP_NAME } from "../../shared/app-info";
 
 /** Durable Object SQLite allows at most 100 bound parameters per statement. */
 const MAX_COLUMNS = 100;
@@ -119,7 +120,7 @@ function validatePlan(sqlite: SqliteDatabase, plan: RestorePlan): void {
   if (problems.length)
     throw new OpError(
       400,
-      `This backup can't be restored here (nothing was changed): ${problems.slice(0, 10).join("; ")}${problems.length > 10 ? `; and ${problems.length - 10} more` : ""}. If it comes from a newer Freshbos, update this one first.`,
+      `This backup can't be restored here (nothing was changed): ${problems.slice(0, 10).join("; ")}${problems.length > 10 ? `; and ${problems.length - 10} more` : ""}. If it comes from a newer ${APP_NAME}, update this one first.`,
       { problems },
     );
 }

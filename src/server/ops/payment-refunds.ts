@@ -31,6 +31,7 @@ import { getStripeConfig } from "./public-shared";
 import { assertVisible } from "./record-scope";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
+import { APP_NAME } from "../../shared/app-info";
 
 export const RefundInfoInput = z.object({ sourceId: z.string().min(1).max(200) });
 
@@ -64,7 +65,7 @@ function loadRefundable(ctx: OpContext, sourceId: string) {
   if (!order || !paymentIntentId)
     throw new OpError(
       409,
-      "Only payments made online through Stripe can be refunded from Freshbos. Record other refunds by editing the payment.",
+      `Only payments made online through Stripe can be refunded from ${APP_NAME}. Record other refunds by editing the payment.`,
     );
   if (isSharedCharge(order))
     throw new OpError(
@@ -227,7 +228,7 @@ export const create = defineOp({
       // was used). Say so: the next sync records it once the credit is freed.
       throw new OpError(
         409,
-        `Stripe refunded ${formatMinor(amountMinor)} ${state.currency}, but Freshbos couldn't record it: ${err instanceof Error ? err.message : String(err)}`,
+        `Stripe refunded ${formatMinor(amountMinor)} ${state.currency}, but ${APP_NAME} couldn't record it: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
     return {

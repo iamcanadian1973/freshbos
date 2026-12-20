@@ -9,6 +9,7 @@ import { checkApiEndpointPermission, resolveMemberPermissions } from "../service
 import { consumeOAuthState, createOAuthState, OAUTH_STATE_TTL_MS } from "./store";
 import { MAX_ATTEMPTS, runImportStep } from "./import-job";
 import type { ImportJobView } from "./import-job";
+import { APP_NAME } from "../../shared/app-info";
 
 const CLIENT_ID = "fb-client-id-123";
 const CLIENT_SECRET = "fb-client-secret-SHOULD-NEVER-LEAK";
@@ -524,7 +525,7 @@ describe("Import from FreshBooks (in-app)", () => {
       job.errors.some(
         (e) =>
           e.step === "Clients" &&
-          e.message.includes("records created in Freshbos already use these ids: 1"),
+          e.message.includes(`records created in ${APP_NAME} already use these ids: 1`),
       ),
     ).toBe(true);
     expect(
@@ -573,7 +574,9 @@ describe("Import from FreshBooks (in-app)", () => {
       fetched: 2,
       conflicts: 0,
     });
-    expect(job.errors.filter((e) => e.message.includes("records created in Freshbos"))).toEqual([]);
+    expect(job.errors.filter((e) => e.message.includes(`records created in ${APP_NAME}`))).toEqual(
+      [],
+    );
     expect(count(app, "source_records", "endpoint_id = 'expenseCategories'")).toBe(2);
   });
 

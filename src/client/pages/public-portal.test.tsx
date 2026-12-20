@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { documentTranslator } from "../../shared/document-i18n";
 import { PortalShell } from "./public-portal";
+import { APP_NAME } from "../../shared/app-info";
 
 describe("PortalShell", () => {
   it("writes the footer in the client's language", () => {
@@ -12,7 +13,7 @@ describe("PortalShell", () => {
       </PortalShell>,
     );
     expect(html).toContain("Connectez-vous pour voir tous vos documents");
-    expect(html).toContain("Propulsé par Freshbos");
+    expect(html).toContain(`Propulsé par ${APP_NAME}`);
     expect(html).not.toContain("Sign in to see all your documents");
   });
 
@@ -23,6 +24,6 @@ describe("PortalShell", () => {
       </PortalShell>,
     );
     expect(html).toContain("Sign in to see all your documents");
-    expect(html).toContain("Powered by Freshbos");
+    expect(html).toContain(`Powered by ${APP_NAME}`);
   });
 });
