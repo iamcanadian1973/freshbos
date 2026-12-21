@@ -3,13 +3,14 @@
  * the signing page's public API (/api/public/agreements/:token, by each signer's private link,
  * rate limited per IP). The work is in src/server/agreements/agreements.ts.
  */
-import { desc, eq, isNull } from "drizzle-orm";
+import { desc, eq, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { agreementSigners, agreements, clients } from "../../db/schema";
 import { isRecord } from "../app-helpers";
 import {
   AgreementError,
   auditTrail,
+  completionEmailStatuses,
   contentIntact,
   countersign,
   createAgreement,
@@ -18,6 +19,7 @@ import {
   deleteTemplate,
   duplicateAgreement,
   listTemplates,
+  loadAgreement,
   loadEvents,
   loadSigners,
   markViewed,
@@ -27,6 +29,9 @@ import {
   renderAgreement,
   renderAgreementPdf,
   requireAgreement,
+  resendCompletionEmail,
+  restoreAgreement,
+  restoreTemplate,
   saveTemplate,
   sendAgreement,
   signAsSigner,
@@ -135,7 +140,9 @@ function input(body: z.infer<typeof AgreementBody>): AgreementInput {
 
 /** An agreement for the app: its fields, signers (no links), and whether its text is intact. */
 async function detail(ctx: OpContext, row: AgreementRow) {
-  const signers = loadSigners(ctx.db, row.sourceId).map((s) => ({
+  const rawSigners = loadSigners(ctx.db, row.sourceId);
+  const completionEmails = completionEmailStatuses(ctx.db, row.sourceId, rawSigners);
+  const signers = rawSigners.map((s) => ({
     sourceId: s.sourceId,
     position: s.position,
     name: s.name,
@@ -157,6 +164,7 @@ async function detail(ctx: OpContext, row: AgreementRow) {
       : null,
     ip: s.ip,
     userAgent: s.userAgent,
+    completionEmail: completionEmails.get(s.sourceId) ?? null,
   }));
   const preview = row.status === "draft" ? renderAgreement(ctx.db, row) : null;
   const client = row.clientSourceId
@@ -186,6 +194,7 @@ async function detail(ctx: OpContext, row: AgreementRow) {
 export const ListInput = z.object({
   status: z.string().max(40).optional(),
   clientSourceId: z.string().max(200).optional(),
+  deleted: z.boolean().optional(),
   // The agreements linked to a record, for the links back from its page.
   estimateSourceId: z.string().max(200).optional(),
   invoiceSourceId: z.string().max(200).optional(),
@@ -195,14 +204,14 @@ export const ListInput = z.object({
 
 /**
  * GET /api/agreements: every agreement, newest first, with its signers' progress. Filters:
- * ?status=, ?clientSourceId=, and the linked record (?estimateSourceId=, ?invoiceSourceId=,
- * ?recurringProfileSourceId=, ?projectSourceId=).
+ * ?status=, ?clientSourceId=, ?deleted=1, and the linked record (?estimateSourceId=,
+ * ?invoiceSourceId=, ?recurringProfileSourceId=, ?projectSourceId=).
  */
 export const list = defineOp({
   access: "session",
   input: ListInput,
   run: (ctx, filters) => {
-    const { status, clientSourceId } = filters;
+    const { status, clientSourceId, deleted } = filters;
     const linkKeys = [
       "estimateSourceId",
       "invoiceSourceId",
@@ -212,8 +221,8 @@ export const list = defineOp({
     const rows = ctx.db
       .select()
       .from(agreements)
-      .where(isNull(agreements.deletedAt))
-      .orderBy(desc(agreements.createdAt))
+      .where(deleted ? isNotNull(agreements.deletedAt) : isNull(agreements.deletedAt))
+      .orderBy(deleted ? desc(agreements.deletedAt) : desc(agreements.createdAt))
       .all()
       .filter(
         (r) =>
@@ -250,6 +259,7 @@ export const list = defineOp({
           completedAt: r.completedAt,
           expiresOn: r.expiresOn,
           createdAt: r.createdAt,
+          deletedAt: r.deletedAt,
           projectSourceId: r.projectSourceId,
           estimateSourceId: r.estimateSourceId,
           recurringProfileSourceId: r.recurringProfileSourceId,
@@ -347,6 +357,23 @@ export const remove = defineOp({
   },
 });
 
+/** POST /api/agreements/:id/restore: brings back a soft-deleted agreement. */
+export const restore = defineOp({
+  access: "session",
+  input: GetInput,
+  run: async (ctx, { sourceId }) => {
+    const existing = loadAgreement(ctx.db, sourceId, { includeDeleted: true });
+    if (!existing || (existing.clientSourceId && !canSeeClient(ctx, existing.clientSourceId)))
+      throw new OpError(404, "Agreement not found");
+    const row = await run(() => restoreAgreement(ctx.db, sourceId));
+    ctx.services.recordEvent("agreements.restore", "agreements", {
+      userSourceId: actor(ctx).userSourceId,
+      sourceId,
+    });
+    return { ok: true as const, data: await detail(ctx, row) };
+  },
+});
+
 /** POST /api/agreements/:id/send */
 export const send = defineOp({
   access: "session",
@@ -381,6 +408,28 @@ export const remind = defineOp({
   },
 });
 
+export const ResendCompletionInput = z.object({
+  sourceId: Id,
+  signerSourceId: Id,
+});
+
+/** POST /api/agreements/:id/resend-completion { signerSourceId }: resends a failed signed copy email (#934). */
+export const resendCompletion = defineOp({
+  access: "session",
+  input: ResendCompletionInput,
+  run: async (ctx, { sourceId, signerSourceId }) => {
+    visible(ctx, sourceId);
+    const result = await run(() =>
+      resendCompletionEmail(deps(ctx), sourceId, signerSourceId, actor(ctx)),
+    );
+    return {
+      ok: true as const,
+      data: await detail(ctx, result.agreement),
+      delivered: result.delivered,
+    };
+  },
+});
+
 export const VoidInput = z.object({ sourceId: Id, reason: z.string().max(500).optional() });
 
 /** POST /api/agreements/:id/void { reason? } */
@@ -406,6 +455,9 @@ export const countersignOp = defineOp({
   access: "session",
   input: CountersignInput,
   run: async (ctx, { sourceId, ...body }) => {
+    const { role } = sessionOf(ctx).member;
+    if (role !== "owner" && role !== "admin")
+      throw new OpError(403, "Only owners and admins can countersign agreements");
     visible(ctx, sourceId);
     const row = await run(() => countersign(deps(ctx), sourceId, actor(ctx), body, req(ctx)));
     return { ok: true as const, data: await detail(ctx, row) };
@@ -452,10 +504,16 @@ export const signers = defineOp({
 
 // Templates
 
-/** GET /api/agreements/templates */
+export const TemplatesListInput = z.object({ deleted: z.boolean().optional() }).optional();
+
+/** GET /api/agreements/templates (?deleted=1) */
 export const templates = defineOp({
   access: "session",
-  run: (ctx) => ({ ok: true as const, data: listTemplates(ctx.db) }),
+  input: TemplatesListInput,
+  run: (ctx, filters) => ({
+    ok: true as const,
+    data: listTemplates(ctx.db, { deleted: filters?.deleted }),
+  }),
 });
 
 export const TemplateBody = z.object({
@@ -497,6 +555,20 @@ export const deleteTemplateOp = defineOp({
       sourceId,
     });
     return { ok: true as const };
+  },
+});
+
+/** POST /api/agreements/templates/:id/restore */
+export const restoreTemplateOp = defineOp({
+  access: "session",
+  input: GetInput,
+  run: async (ctx, { sourceId }) => {
+    const row = await run(() => restoreTemplate(ctx.db, sourceId));
+    ctx.services.recordEvent("agreement_templates.restore", "agreements", {
+      userSourceId: actor(ctx).userSourceId,
+      sourceId,
+    });
+    return { ok: true as const, data: row };
   },
 });
 
@@ -600,8 +672,10 @@ export const agreementOps = {
   "agreements.create": create,
   "agreements.update": update,
   "agreements.delete": remove,
+  "agreements.restore": restore,
   "agreements.send": send,
   "agreements.remind": remind,
+  "agreements.resendCompletion": resendCompletion,
   "agreements.void": voidOp,
   "agreements.countersign": countersignOp,
   "agreements.duplicate": duplicate,
@@ -610,6 +684,7 @@ export const agreementOps = {
   "agreements.templates": templates,
   "agreements.saveTemplate": saveTemplateOp,
   "agreements.deleteTemplate": deleteTemplateOp,
+  "agreements.restoreTemplate": restoreTemplateOp,
   "public.agreement": publicGet,
   "public.agreementViewed": publicViewed,
   "public.agreementSign": publicSign,

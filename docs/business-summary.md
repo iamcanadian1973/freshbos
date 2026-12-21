@@ -2,7 +2,7 @@
 
 A short, plain summary of what this app is for the business. Keep it current: any change that adds, removes or changes a feature, plan, price or payment updates this file in the same PR (Kyle's rule, 20 Dec 2026, HQ 6293).
 
-Last checked: 20 Dec 2026 (HQ 5970), against the upstream catch-up: upstream `github.com/wesbos/freshbos` `main` at `89269ce` (version 0.8.8) merged into ours.
+Last checked: 21 Dec 2026 (HQ 6452), against the upstream catch-up: upstream `github.com/wesbos/freshbos` `main` at `b21e0f3` (version 0.8.13 plus later fixes) merged into ours.
 
 ## What it is
 
@@ -45,21 +45,24 @@ All come from upstream Freshbos. Source: [README](../README.md#features) and the
 - Documents in 15 languages, per client.
 - Team accounts with roles and two-factor sign-in.
 - Several businesses under one login ([multiple-businesses.md](multiple-businesses.md)).
-- AI assistants connect over MCP ([mcp.md](mcp.md)); webhooks for Zapier, Make and n8n ([webhooks.md](webhooks.md)).
+- AI assistants connect over MCP, read-only or read and write ([mcp.md](mcp.md)); webhooks for Zapier, Make and n8n ([webhooks.md](webhooks.md)).
 - Import from FreshBooks ([importing-from-freshbooks.md](importing-from-freshbooks.md)).
-- Backups and restore points (Settings, Backups) ([updating.md](updating.md)), and optional off-site backups ([offsite-backups.md](offsite-backups.md)).
+- Backups and restore points (Settings, Backups) ([updating.md](updating.md)), and optional off-site backups to S3, R2 or Google Drive, restorable from Settings ([offsite-backups.md](offsite-backups.md)).
+- Personal expenses, left out of profit and tax reports (upstream 0.8.11).
+- A running timer that stays in step across tabs and devices (upstream 0.8.11).
+- PDFs print Arabic, Hebrew, Hindi and Thai text (upstream 0.8.12).
 - Update banner: owners see when upstream has a new release (a daily check; `UPDATE_CHECK=off` stops it).
 - Optional error tracking with Sentry, off unless `SENTRY_DSN` is set ([configuration.md](configuration.md#error-tracking-sentry)).
 
-DFS changes on top of upstream: the DFS deployment record and the `cf` 1.2.0 pin (PR #1), the FusionBooks name (PR #2), this summary (PR #3), and the upstream catch-up (HQ 5970), and the brand name in the messages that catch-up brought in (HQ 6366). The full list is in [deploy-billing.md](deploy-billing.md#catching-up-with-upstream-freshbos).
+DFS changes on top of upstream: the DFS deployment record and the `cf` 1.2.0 pin (PR #1), the FusionBooks name (PR #2), this summary (PR #3), and the upstream catch-up (HQ 5970), and the brand name in the messages that catch-up brought in (HQ 6366), and the second upstream catch-up with its security fixes (HQ 6452). The full list is in [deploy-billing.md](deploy-billing.md#catching-up-with-upstream-freshbos).
 
-Built but not switched on in our deployment: email, Stripe, PayPal, bank feeds (Plaid), Sentry, off-site backups and admin import/backup routes are not set up. Source: [deploy-billing.md](deploy-billing.md#secrets-names-only).
+Built but not switched on in our deployment: email, Stripe, PayPal, bank feeds (Plaid), Sentry, off-site backups (Google Drive needs `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`) and admin import/backup routes are not set up. Source: [deploy-billing.md](deploy-billing.md#secrets-names-only).
 
 ## Not built yet (planned or later)
 
 Planned, all developer tools, not features (HQ project 52, Kyle's yes on 18 Dec 2026, HQ 5965):
 
-- Catch our copy up with upstream's latest `main` (HQ 5970): pull request open; live after it merges and Kyle deploys.
+- Catch our copy up with upstream `main` at `b21e0f3` (HQ 6452): pull request open; live after it merges and Kyle deploys. The first catch-up (HQ 5970) is merged.
 - Sentry error reporting in development (HQ 5971).
 - A name check for the Sentry error scrub (HQ 5972).
 - A live Sentry check, waiting on Kyle's Sentry sign-up (HQ 5976).

@@ -37,9 +37,9 @@ import {
 } from "../../shared/document-math";
 import { isDiscountableLine } from "../../shared/late-payments";
 import { lineAmountIn, moneyScale, percentOfMinor } from "../../shared/money";
-import { loadPrepaymentRule } from "./account-mapping";
+import { loadPrepaymentRule, uniqueTaxesByName } from "./account-mapping";
 import type { TaxRules } from "./account-mapping";
-import { billTaxBases, billTaxes } from "./bill-tax";
+import { billTaxBases, billTaxedNetMinor, billTaxes } from "./bill-tax";
 import { loadReportBusinessInfo } from "./business-info";
 
 export type TaxLineSource = "invoice" | "credit-note" | "other-income" | "expense" | "bill";
@@ -62,8 +62,17 @@ export type TaxLine = {
 } &
   /** Amount the tax was worked out on (negative for credits). Purchases may lack a split. */
   (
-    | { source: "expense"; taxableMinor: number | null }
-    | { source: "bill"; taxableMinor: number | null }
+    | { source: "bill"; taxableMinor: number | null; docTaxedMinor: number }
+    | {
+        source: "expense";
+        taxableMinor: number | null;
+        /**
+         * The document's taxed amount before tax (#970): the lines that carry any of its
+         * recoverable taxes, each once. The total of Taxable Expenses counts this per document,
+         * so two taxes on one line count it once and taxes on different lines add up.
+         */
+        docTaxedMinor: number;
+      }
     | { source: Exclude<TaxLineSource, "expense" | "bill">; taxableMinor: number }
   );
 
@@ -263,7 +272,17 @@ export function otherIncomeTaxes(
 export function otherIncomeTaxLines(db: DatabaseClient, baseCurrency: string): TaxLine[] {
   const out: TaxLine[] = [];
   const isCompound = compoundTaxLookup(
-    db.select({ name: taxes.name, compound: taxes.compound }).from(taxes).all(),
+    uniqueTaxesByName(
+      db
+        .select({
+          id: taxes.id,
+          name: taxes.name,
+          compound: taxes.compound,
+          visibilityState: taxes.visibilityState,
+        })
+        .from(taxes)
+        .all(),
+    ),
   );
   for (const oi of db.select().from(otherIncomes).all()) {
     if (oi.visibilityState === 1 || !oi.date) continue;
@@ -410,20 +429,32 @@ export function expenseTaxLines(
 ): TaxLine[] {
   const split = loadExpenseTaxSplit(db, rules);
   const isCompound = compoundTaxLookup(
-    db.select({ name: taxes.name, compound: taxes.compound }).from(taxes).all(),
+    uniqueTaxesByName(
+      db
+        .select({
+          id: taxes.id,
+          name: taxes.name,
+          compound: taxes.compound,
+          visibilityState: taxes.visibilityState,
+        })
+        .from(taxes)
+        .all(),
+    ),
   );
   const out: TaxLine[] = [];
   for (const e of db
     .select({
       sourceId: expenses.sourceId,
       visibilityState: expenses.visibilityState,
+      isPersonal: expenses.isPersonal,
       date: expenses.date,
       amount: expenses.amount,
       currencyCode: expenses.currencyCode,
     })
     .from(expenses)
     .all()) {
-    if (e.visibilityState === 1 || !e.date) continue;
+    // Personal expenses (#1008) are not business expenses and do not claim recoverable input tax credits.
+    if (e.visibilityState === 1 || e.isPersonal || !e.date) continue;
     const s = split.get(e.sourceId);
     if (!s) continue;
     const currency = (e.currencyCode || baseCurrency).toUpperCase();
@@ -440,6 +471,7 @@ export function expenseTaxLines(
         owedMinor: -t.amountMinor,
         // An explicit amount can cover only part of an aggregate expense.
         taxableMinor: percentOfMinor(base, t.rate) === t.amountMinor ? base : null,
+        docTaxedMinor: net,
         lineKey: `expense:${e.sourceId}`,
       });
     }
@@ -462,8 +494,13 @@ export function billTaxLines(db: DatabaseClient, rules: TaxRules, baseCurrency: 
     const currency = (b.currencyCode || baseCurrency).toUpperCase();
     const taxes = billTaxes(b.rawJson, currency);
     const bases = billTaxBases(b.rawJson, currency);
-    for (const t of taxes) {
-      if (!rules.recoverable(t.name, b.issueDate)) continue;
+    const recoverable = taxes.filter((t) => rules.recoverable(t.name, b.issueDate));
+    const docTaxedMinor = billTaxedNetMinor(
+      b.rawJson,
+      currency,
+      new Set(recoverable.map((t) => t.name.trim().toLowerCase())),
+    );
+    for (const t of recoverable) {
       out.push({
         source: "bill",
         sourceId: b.sourceId,
@@ -473,6 +510,7 @@ export function billTaxLines(db: DatabaseClient, rules: TaxRules, baseCurrency: 
         rate: t.percent,
         owedMinor: -t.amountMinor,
         taxableMinor: bases.get(t.name) ?? null,
+        docTaxedMinor,
         lineKey: `bill:${b.sourceId}`,
       });
     }

@@ -319,10 +319,18 @@ export function createIdentity(deps: Deps) {
     },
     revokeSessions: (userId: string, exceptToken: string | null = null) =>
       dir.revokeSessions(userId, exceptToken),
-    createUserToken: (userId: string, purpose: TokenPurpose, sentBy: string | null = null) =>
-      dir.createUserToken(userId, purpose, sentBy),
+    async createUserToken(userId: string, purpose: TokenPurpose, sentBy: string | null = null) {
+      return dir.createUserToken(
+        userId,
+        purpose,
+        sentBy,
+        purpose === "invite" ? await businessId() : null,
+      );
+    },
     peekUserToken: (token: string) => dir.peekUserToken(token),
-    revokeUserTokens: (userId: string) => dir.revokeUserTokens(userId),
+    async revokeUserTokens(userId: string) {
+      return dir.revokeUserTokens(userId, await businessId());
+    },
     consumeUserToken: (token: string) => dir.consumeUserToken(token),
     async createApiToken(
       userId: string,
@@ -364,19 +372,24 @@ export function createIdentity(deps: Deps) {
     },
     verifyTwoFactorCode: (request: RequestInfo, code: string) =>
       dir.verifyTwoFactorCode(request, code),
-    authRequest: (request: Parameters<DirectoryClient["authRequest"]>[0]) =>
-      dir.authRequest(request),
+    authRequest: (
+      request: Parameters<DirectoryClient["authRequest"]>[0],
+      opts?: Parameters<DirectoryClient["authRequest"]>[1],
+    ) => dir.authRequest(request, opts),
     // One login, several businesses (#290 stage 4).
     findUserByEmail: (email: string) => dir.findUserByEmail(email),
     listBusinessesOf: (userId: string) => dir.listBusinessesOf(userId),
     nameOf: (userId: string) => dir.nameOf(userId),
     noteInviteEmailed: (token: string, email: string, sentBy: string) =>
       dir.noteInviteEmailed(token, email, sentBy),
+    async confirmEmailedInvite(userId: string, token: string) {
+      return dir.confirmEmailedInvite(await businessId(), userId, token);
+    },
     async inviteMember(userId: string, roleLabel: string | null) {
       return dir.inviteMember(await businessId(), userId, roleLabel);
     },
-    async setMembershipRole(userId: string, roleLabel: string | null) {
-      return dir.setMembershipRole(await businessId(), userId, roleLabel);
+    async setMembershipRole(userId: string, roleLabel: string | null, reactivate = false) {
+      return dir.setMembershipRole(await businessId(), userId, roleLabel, reactivate);
     },
     async acceptInvitation(userId: string) {
       return dir.acceptInvitation(await businessId(), userId);
@@ -457,7 +470,25 @@ export async function forwardAuthRequest(
   services: Pick<AppServices, "identity" | "recordEvent" | "db">,
   request: SerializedRequest,
 ): Promise<SerializedResponse> {
-  const { response, events } = await services.identity.authRequest(request);
+  let opts: { businessId: string; inactiveUserIds: string[] } | undefined;
+  if (
+    request.method === "POST" &&
+    new URL(request.url).pathname === "/api/auth/oauth2/token" &&
+    request.body?.includes("refresh_token")
+  ) {
+    const inactiveUserIds = services.db
+      .select({ id: users.sourceId, rawJson: users.rawJson })
+      .from(users)
+      .all()
+      .filter((u) => {
+        const status = String((u.rawJson as Record<string, unknown> | null)?.status ?? "");
+        return status === "Suspended" || status === "Archived" || status === "Deleted";
+      })
+      .map((u) => u.id);
+    if (inactiveUserIds.length)
+      opts = { businessId: await services.identity.businessId(), inactiveUserIds };
+  }
+  const { response, events } = await services.identity.authRequest(request, opts);
   for (const event of events) {
     const userId = event.payload.userSourceId;
     // The request may name any business (a header, ?business=, the cookie): a person's events go

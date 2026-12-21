@@ -13,6 +13,7 @@
  * Every method takes and returns plain data (Workers RPC copies it), and none calls back into a
  * business: the business Durable Object drives every exchange.
  */
+import { createHash } from "node:crypto";
 import type { DatabaseClient, SqliteDatabase } from "../../db/d1-adapter";
 import { authFor, authSecret, forgetAuthInstances, handleAuthRequest } from "../auth/handler";
 import type { AuthStoreDeps, SerializedRequest, SerializedResponse } from "../auth/handler";
@@ -136,6 +137,51 @@ function parseResourceList(value: string | null): string[] {
     // space-separated
   }
   return value.split(/\s+/).filter(Boolean);
+}
+
+/** SHA-256 base64url (unpadded), matching Better Auth's default stored OAuth token hash. */
+function hashOAuthToken(token: string): string {
+  return createHash("sha256").update(token).digest("base64url");
+}
+
+/** Extracts refresh_token grant fields from a serialized /api/auth/oauth2/token POST body. */
+function parseRefreshTokenRequest(
+  request: SerializedRequest,
+): { refreshToken: string; resources: string[] } | null {
+  if (request.method !== "POST" || !request.body) return null;
+  let pathname: string;
+  try {
+    pathname = new URL(request.url).pathname;
+  } catch {
+    return null;
+  }
+  if (pathname !== "/api/auth/oauth2/token") return null;
+  const contentType =
+    request.headers.find(([name]) => name.toLowerCase() === "content-type")?.[1]?.toLowerCase() ??
+    "";
+  if (contentType.includes("application/json")) {
+    try {
+      const parsed = JSON.parse(request.body) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== "object" || parsed.grant_type !== "refresh_token")
+        return null;
+      const refreshToken = typeof parsed.refresh_token === "string" ? parsed.refresh_token : "";
+      if (!refreshToken) return null;
+      const rawRes = parsed.resource;
+      const resources = Array.isArray(rawRes)
+        ? rawRes.filter((v): v is string => typeof v === "string" && v.length > 0)
+        : typeof rawRes === "string" && rawRes
+          ? [rawRes]
+          : [];
+      return { refreshToken, resources };
+    } catch {
+      return null;
+    }
+  }
+  const form = new URLSearchParams(request.body);
+  if (form.get("grant_type") !== "refresh_token") return null;
+  const refreshToken = form.get("refresh_token") ?? "";
+  if (!refreshToken) return null;
+  return { refreshToken, resources: form.getAll("resource").filter(Boolean) };
 }
 
 /** Business ids are opaque: `biz_` and 10 random hex characters. */
@@ -417,8 +463,26 @@ export class DirectoryService {
   /**
    * The member's role in the business changed (or they were suspended, archived or deleted: null),
    * recorded in the same operation, so "Owner of at least one business" is always current.
+   * When `reactivate` is true (restoring a suspended or archived member to Active), their
+   * membership status flips from 'inactive' back to 'active' (leaving pending invitations alone).
    */
-  setMembershipRole(businessId: string, userId: string, roleLabel: string | null): void {
+  setMembershipRole(
+    businessId: string,
+    userId: string,
+    roleLabel: string | null,
+    reactivate = false,
+  ): void {
+    if (reactivate) {
+      this.sqlite
+        .prepare(
+          `UPDATE business_memberships
+           SET role_label = ?,
+               status = CASE WHEN status = 'inactive' THEN 'active' ELSE status END
+           WHERE user_id = ? AND business_id = ?`,
+        )
+        .run(roleLabel, userId, businessId);
+      return;
+    }
     this.sqlite
       .prepare(
         "UPDATE business_memberships SET role_label = ? WHERE user_id = ? AND business_id = ?",
@@ -441,6 +505,7 @@ export class DirectoryService {
         "UPDATE business_memberships SET status = 'active', last_used_at = ? WHERE user_id = ? AND business_id = ?",
       )
       .run(nowIso(), userId, businessId);
+    this.revokeBusinessInviteToken(businessId, userId);
     return true;
   }
 
@@ -453,6 +518,7 @@ export class DirectoryService {
     this.sqlite
       .prepare("DELETE FROM business_memberships WHERE user_id = ? AND business_id = ?")
       .run(userId, businessId);
+    this.revokeBusinessInviteToken(businessId, userId);
     return true;
   }
 
@@ -687,11 +753,16 @@ export class DirectoryService {
       .prepare("DELETE FROM business_memberships WHERE user_id = ? AND business_id = ?")
       .run(userId, businessId);
     this.revokeApiTokens(businessId, userId);
-    this.sqlite.prepare("DELETE FROM auth_tokens WHERE user_source_id = ?").run(userId);
+    this.revokeBusinessInviteToken(businessId, userId);
+    const activeElsewhere = this.sqlite
+      .prepare("SELECT 1 AS x FROM business_memberships WHERE user_id = ? AND status = 'active'")
+      .get(userId);
+    if (!activeElsewhere) this.revokeSessions(userId);
     const others = this.sqlite
       .prepare("SELECT COUNT(*) AS n FROM business_memberships WHERE user_id = ?")
       .get(userId) as { n: number };
     if (Number(others.n) > 0) return;
+    this.sqlite.prepare("DELETE FROM auth_tokens WHERE user_source_id = ?").run(userId);
     for (const table of ["oauth_access_token", "oauth_refresh_token", "oauth_consent"])
       this.sqlite.prepare(`DELETE FROM ${table} WHERE user_id = ?`).run(userId);
     this.sqlite.prepare("UPDATE oauth_client SET user_id = NULL WHERE user_id = ?").run(userId);
@@ -700,13 +771,19 @@ export class DirectoryService {
 
   /**
    * The member was suspended, archived or deleted in this business (#814): their personal access
-   * tokens and connected apps for it stop now. Their sign-in is shared with their other businesses,
-   * so it stays (this business refuses them by their member status). With no other business left
-   * to use, their sessions go too, as before.
+   * tokens and connected apps for it stop now, and their membership here becomes inactive. Their
+   * sign-in is shared with their other businesses, so it stays while another active business
+   * remains. With no other active business left, their sessions go too.
    */
   cutAccess(businessId: string, userId: string): void {
+    this.sqlite
+      .prepare(
+        "UPDATE business_memberships SET status = 'inactive' WHERE user_id = ? AND business_id = ? AND status = 'active'",
+      )
+      .run(userId, businessId);
     this.revokeApiTokens(businessId, userId);
     this.disconnectAllApps(businessId, userId);
+    this.revokeBusinessInviteToken(businessId, userId);
     const elsewhere = this.sqlite
       .prepare(
         "SELECT 1 AS x FROM business_memberships WHERE user_id = ? AND business_id != ? AND status = 'active'",
@@ -764,9 +841,9 @@ export class DirectoryService {
         endpoint,
       );
       if (!grant) return none;
-      if (!this.isMember(businessId, grant.userSourceId)) return { ...none, notMember: true };
       // Connected to this business, and not disconnected here since.
       if (!this.hasGrant(businessId, grant.userSourceId, grant.clientId)) return none;
+      if (!this.isMember(businessId, grant.userSourceId)) return { ...none, notMember: true };
       markAppUsed(this.sqlite, grant.userSourceId, grant.clientId);
       const client = this.sqlite
         .prepare("SELECT name FROM oauth_client WHERE client_id = ?")
@@ -862,6 +939,7 @@ export class DirectoryService {
       };
     if (!response.ok) return { ok: false, twoFactorRequired: false, cookies: [] };
     this.addMembers(businessId, [userId], profile.roleLabel ?? null);
+    this.revokeBusinessInviteToken(businessId, userId);
     const body = (await response.json().catch(() => ({}))) as { twoFactorRedirect?: boolean };
     return {
       ok: true,
@@ -921,24 +999,54 @@ export class DirectoryService {
   /**
    * A reset or invite link. `sentBy`: whose mail it is emailed through (a business id, or
    * "install"), noted so that using it confirms the address for that sender only.
+   * `businessId`: for invite tokens, scopes the link to one inviting business so concurrent
+   * invitations from different businesses do not overwrite each other or probe other businesses.
    */
   createUserToken(
     userId: string,
     purpose: TokenPurpose,
     sentBy: string | null = null,
+    businessId: string | null = null,
   ): { token: string; expiresAt: string } {
+    if (purpose === "invite" && businessId) {
+      this.revokeBusinessInviteToken(businessId, userId);
+      const { token, expiresAt } = createUserToken(this.sqlite, userId, purpose, false);
+      const hash = sha256Hex(token);
+      setMeta(this.sqlite, `invite-token:${businessId}:${userId}`, hash);
+      setMeta(this.sqlite, `invite-business:${hash}`, businessId);
+      if (sentBy) setMeta(this.sqlite, `link-sent-by:${hash}`, sentBy);
+      return { token, expiresAt: expiresAt.toISOString() };
+    }
     const { token, expiresAt } = createUserToken(this.sqlite, userId, purpose);
     if (sentBy) setMeta(this.sqlite, `link-sent-by:${sha256Hex(token)}`, sentBy);
     return { token, expiresAt: expiresAt.toISOString() };
   }
 
   peekUserToken(token: string) {
-    return peekUserToken(this.sqlite, token);
+    const found = peekUserToken(this.sqlite, token);
+    if (!found) return null;
+    const businessId =
+      found.purpose === "invite"
+        ? getMeta(this.sqlite, `invite-business:${sha256Hex(token)}`)
+        : null;
+    return { ...found, businessId };
   }
 
-  /** Cancels every invite and password link the person has open (an invitee's email was corrected). */
-  revokeUserTokens(userId: string): void {
-    this.sqlite.prepare("DELETE FROM auth_tokens WHERE user_source_id = ?").run(userId);
+  /** Revokes the single pending invite token for one `(businessId, userId)` pair, if any. */
+  private revokeBusinessInviteToken(businessId: string, userId: string): void {
+    const hash = this.takeMeta(`invite-token:${businessId}:${userId}`);
+    if (!hash) return;
+    this.sqlite.prepare("DELETE FROM auth_tokens WHERE token_hash = ?").run(hash);
+    this.takeMeta(`invite-business:${hash}`);
+    this.takeMeta(`invite-emailed:${hash}`);
+    this.takeMeta(`link-sent-by:${hash}`);
+  }
+
+  /** Cancels open invite/reset links (an invitee's email was corrected). */
+  revokeUserTokens(userId: string, businessId: string | null = null): void {
+    if (businessId) this.revokeBusinessInviteToken(businessId, userId);
+    if (!businessId || !this.hasEstablishedLogin(businessId, userId))
+      this.sqlite.prepare("DELETE FROM auth_tokens WHERE user_source_id = ?").run(userId);
   }
 
   /**
@@ -958,6 +1066,28 @@ export class DirectoryService {
       );
   }
 
+  /**
+   * For an existing login signing in via an emailed invite link: if `token` is a live invite token
+   * for this `(businessId, userId)` that was emailed to their current sign-in address through this
+   * business's or the install's mail, consume it and mark their address confirmed for that sender.
+   * Copy-link fallbacks were never noted as emailed, so they return false without confirming.
+   */
+  confirmEmailedInvite(businessId: string, userId: string, token: string): boolean {
+    const peeked = this.peekUserToken(token);
+    if (!peeked || peeked.purpose !== "invite" || peeked.userSourceId !== userId) return false;
+    if (peeked.businessId && peeked.businessId !== businessId) return false;
+    const hash = sha256Hex(token);
+    const emailed = parseSentNote(getMeta(this.sqlite, `invite-emailed:${hash}`));
+    if (!emailed) return false;
+    if (emailed.by !== businessId && emailed.by !== "install") return false;
+    if (this.loginEmailOf(userId) !== emailed.email) return false;
+    const consumed = this.consumeUserToken(token);
+    if (!consumed) return false;
+    this.takeMeta(`invite-confirms:${userId}`);
+    this.markEmailVerified(userId, emailed.email, emailed.by);
+    return true;
+  }
+
   /** Takes a note made by noteInviteEmailed or consumeUserToken (it's used once). */
   private takeMeta(key: string): string | null {
     const value = getMeta(this.sqlite, key);
@@ -968,10 +1098,18 @@ export class DirectoryService {
   consumeUserToken(token: string) {
     const hash = token ? sha256Hex(token) : "";
     const consumed = consumeUserToken(this.sqlite, token);
+    if (!consumed) return null;
+    const businessId = hash ? this.takeMeta(`invite-business:${hash}`) : null;
+    if (
+      businessId &&
+      getMeta(this.sqlite, `invite-token:${businessId}:${consumed.userSourceId}`) === hash
+    ) {
+      this.takeMeta(`invite-token:${businessId}:${consumed.userSourceId}`);
+    }
     const sentBy = hash ? this.takeMeta(`link-sent-by:${hash}`) : null;
     // A reset link is emailed to the sign-in address only: using it proves the person gets mail
     // there, as far as the mail it went through can tell.
-    if (consumed?.purpose === "reset")
+    if (consumed.purpose === "reset")
       this.markEmailVerified(
         consumed.userSourceId,
         this.loginEmailOf(consumed.userSourceId),
@@ -979,9 +1117,9 @@ export class DirectoryService {
       );
     // So does an emailed invite link, once its password is set (setPassword makes the login).
     const emailed = hash ? this.takeMeta(`invite-emailed:${hash}`) : null;
-    if (consumed?.purpose === "invite" && emailed)
+    if (consumed.purpose === "invite" && emailed)
       setMeta(this.sqlite, `invite-confirms:${consumed.userSourceId}`, emailed);
-    return consumed;
+    return { ...consumed, businessId };
   }
 
   /**
@@ -1215,7 +1353,7 @@ export class DirectoryService {
   /** A token was issued for an MCP endpoint: the app is connected to that business. */
   private recordGrant(userId: string, clientId: string, resource: string): void {
     const businessId = this.businessOfMcpResource(resource);
-    if (!businessId) return;
+    if (!businessId || !this.isMember(businessId, userId)) return;
     this.sqlite
       .prepare(
         "INSERT OR IGNORE INTO mcp_grants (user_id, client_id, business_id, created_at) VALUES (?, ?, ?, ?)",
@@ -1257,11 +1395,9 @@ export class DirectoryService {
     }
     const endpoint = this.mcpPathOf(businessId);
     const now = Date.now();
-    for (const table of ["oauth_access_token", "oauth_refresh_token"]) {
+    for (const table of ["oauth_access_token", "oauth_refresh_token"] as const) {
       const rows = this.sqlite
-        .prepare(
-          `SELECT id, resources FROM ${table} WHERE user_id = ? AND client_id = ? AND revoked IS NULL`,
-        )
+        .prepare(`SELECT id, resources FROM ${table} WHERE user_id = ? AND client_id = ?`)
         .all(userId, clientId) as Array<{ id: string; resources: string | null }>;
       for (const row of rows) {
         const forHere = parseResourceList(row.resources).some((uri) => {
@@ -1271,8 +1407,22 @@ export class DirectoryService {
             return false;
           }
         });
-        if (forHere)
-          this.sqlite.prepare(`UPDATE ${table} SET revoked = ? WHERE id = ?`).run(now, row.id);
+        if (!forHere) continue;
+        if (table === "oauth_refresh_token") {
+          this.sqlite
+            .prepare(
+              `UPDATE oauth_refresh_token
+               SET revoked = COALESCE(revoked, ?),
+                   rotation_replay_response = NULL,
+                   rotation_replay_expires_at = NULL
+               WHERE id = ?`,
+            )
+            .run(now, row.id);
+        } else {
+          this.sqlite
+            .prepare("UPDATE oauth_access_token SET revoked = COALESCE(revoked, ?) WHERE id = ?")
+            .run(now, row.id);
+        }
       }
     }
   }
@@ -1289,13 +1439,47 @@ export class DirectoryService {
 
   /** Disconnects every app of the member in this business. Returns how many. */
   disconnectAllApps(businessId: string, userId: string): number {
-    const clientIds = (
+    const endpoint = this.mcpPathOf(businessId);
+    const clientIds = new Set(
+      (
+        this.sqlite
+          .prepare("SELECT client_id FROM mcp_grants WHERE user_id = ? AND business_id = ?")
+          .all(userId, businessId) as Array<{ client_id: string }>
+      ).map((r) => r.client_id),
+    );
+    const otherGrants = new Set(
+      (
+        this.sqlite
+          .prepare("SELECT client_id FROM mcp_grants WHERE user_id = ? AND business_id != ?")
+          .all(userId, businessId) as Array<{ client_id: string }>
+      ).map((r) => r.client_id),
+    );
+    const hasOtherActive = Boolean(
       this.sqlite
-        .prepare("SELECT client_id FROM mcp_grants WHERE user_id = ? AND business_id = ?")
-        .all(userId, businessId) as Array<{ client_id: string }>
-    ).map((r) => r.client_id);
+        .prepare(
+          "SELECT 1 AS x FROM business_memberships WHERE user_id = ? AND business_id != ? AND status = 'active'",
+        )
+        .get(userId, businessId),
+    );
+    for (const table of ["oauth_consent", "oauth_refresh_token", "oauth_access_token"] as const) {
+      const rows = this.sqlite
+        .prepare(`SELECT client_id, resources FROM ${table} WHERE user_id = ?`)
+        .all(userId) as Array<{ client_id: string; resources: string | null }>;
+      for (const row of rows) {
+        if (clientIds.has(row.client_id)) continue;
+        const matchesHere = parseResourceList(row.resources).some((uri) => {
+          try {
+            return new URL(uri).pathname.replace(/\/$/, "") === endpoint;
+          } catch {
+            return false;
+          }
+        });
+        if (matchesHere || (!otherGrants.has(row.client_id) && !hasOtherActive))
+          clientIds.add(row.client_id);
+      }
+    }
     for (const clientId of clientIds) this.disconnectHere(businessId, userId, clientId);
-    return clientIds.length;
+    return clientIds.size;
   }
 
   /**
@@ -1395,10 +1579,69 @@ export class DirectoryService {
   // Better Auth over HTTP (two-factor, OAuth, discovery)
   // -------------------------------------------------------------------------
 
+  /**
+   * Refuses OAuth refresh_token grants when the member is no longer active or their app grant for
+   * the target business has been revoked. Returns a 400 invalid_grant response when refused, or
+   * null to let Better Auth proceed.
+   */
+  private refuseInactiveRefresh(
+    request: SerializedRequest,
+    opts?: { businessId: string; inactiveUserIds: string[] },
+  ): SerializedResponse | null {
+    const parsed = parseRefreshTokenRequest(request);
+    if (!parsed) return null;
+    const row = this.sqlite
+      .prepare("SELECT user_id, client_id, resources FROM oauth_refresh_token WHERE token = ?")
+      .get(hashOAuthToken(parsed.refreshToken)) as
+      | { user_id: string; client_id: string; resources: string | null }
+      | undefined;
+    if (!row) return null;
+    const inactiveHere = new Set(opts?.inactiveUserIds ?? []);
+    const isActiveIn = (businessId: string) =>
+      this.isMember(businessId, row.user_id) &&
+      !(opts?.businessId === businessId && inactiveHere.has(row.user_id));
+    const targetResources = parsed.resources.length
+      ? parsed.resources
+      : parseResourceList(row.resources);
+    const businessIds = targetResources
+      .map((uri) => this.businessOfMcpResource(uri))
+      .filter((id): id is string => Boolean(id));
+    let allowed: boolean;
+    if (businessIds.length > 0) {
+      allowed = businessIds.every(
+        (businessId) =>
+          isActiveIn(businessId) && this.hasGrant(businessId, row.user_id, row.client_id),
+      );
+    } else {
+      const activeBusinesses = (
+        this.sqlite
+          .prepare(
+            "SELECT business_id FROM business_memberships WHERE user_id = ? AND status = 'active'",
+          )
+          .all(row.user_id) as Array<{ business_id: string }>
+      ).filter((b) => !(opts?.businessId === b.business_id && inactiveHere.has(row.user_id)));
+      const hasConsent = Boolean(
+        this.sqlite
+          .prepare("SELECT 1 AS x FROM oauth_consent WHERE user_id = ? AND client_id = ?")
+          .get(row.user_id, row.client_id),
+      );
+      allowed = activeBusinesses.length > 0 && hasConsent;
+    }
+    if (allowed) return null;
+    return {
+      status: 400,
+      headers: [["content-type", "application/json"]],
+      body: JSON.stringify({ error: "invalid_grant", error_description: "invalid refresh token" }),
+    };
+  }
+
   /** Runs a Better Auth request. Returns its response and the audit events to record. */
   async authRequest(
     request: SerializedRequest,
+    opts?: { businessId: string; inactiveUserIds: string[] },
   ): Promise<{ response: SerializedResponse; events: AuthEvent[] }> {
+    const refused = this.refuseInactiveRefresh(request, opts);
+    if (refused) return { response: refused, events: [] };
     const events: AuthEvent[] = [];
     const response = await handleAuthRequest(
       {
@@ -1561,6 +1804,15 @@ export class DirectoryService {
   meta(key: string): string | null {
     return getMeta(this.sqlite, key);
   }
+
+  /** Cached security-releases feed shared across businesses on this install (#955). */
+  getSecurityAlertsCache(): string | null {
+    return getMeta(this.sqlite, "security_alerts_cache");
+  }
+
+  setSecurityAlertsCache(value: string): void {
+    setMeta(this.sqlite, "security_alerts_cache", value);
+  }
 }
 
 /** The methods a business may call (Workers RPC: `FreshbosDirectoryDO.invoke`). */
@@ -1577,6 +1829,7 @@ export const DIRECTORY_METHODS = [
   "findUserByEmail",
   "nameOf",
   "noteInviteEmailed",
+  "confirmEmailedInvite",
   "loginEmailOf",
   "hasEstablishedLogin",
   "listBusinessesOf",
@@ -1629,6 +1882,8 @@ export const DIRECTORY_METHODS = [
   "verifyTwoFactorCode",
   "exportMembers",
   "replaceMembers",
+  "getSecurityAlertsCache",
+  "setSecurityAlertsCache",
 ] as const satisfies ReadonlyArray<keyof DirectoryService>;
 export type DirectoryMethod = (typeof DIRECTORY_METHODS)[number];
 

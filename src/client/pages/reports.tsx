@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowDown,
@@ -7,6 +7,7 @@ import {
   ArrowUpDown,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   FileSpreadsheet,
   FileText,
   Mail,
@@ -31,9 +32,12 @@ import { NotFoundScreen } from "../components/route-status";
 import { moneyDecimals } from "../../shared/money";
 import { reportCsvRows, reportFileName, sortReportRows } from "../../shared/report-export";
 import type { SortDirection } from "../../shared/report-export";
+import { joinEncodedValues } from "../../shared/report-multi-value";
 import { DialogBox } from "../components/form-bits";
 import {
+  applyQuickFilter,
   fieldParam,
+  isQuickFilterActive,
   ReportFilterFieldView,
   ReportPeriodField,
   reportFilters,
@@ -42,6 +46,14 @@ import { periodFromSearch, periodOptions, periodToSearch } from "./reporting/rep
 import type { ReportPeriod } from "./reporting/report-period";
 import { ReportSendModal } from "./reporting/report-send";
 import { readAllReportPages } from "./reporting/report-export";
+import {
+  buildParentMap,
+  collapsibleRowKeys,
+  isRowCollapsedByAncestor,
+  toggleCollapsedKey,
+} from "./reporting/report-collapse";
+import { resolveSheetExpanded, toggleSheetExpanded } from "./reporting/report-sheet-width";
+import type { SheetWidthOverride } from "./reporting/report-sheet-width";
 
 type ReportColumn = {
   key: string;
@@ -49,7 +61,21 @@ type ReportColumn = {
   num?: boolean;
   /** A number of hours, shown as "1.50h" (#975). */
   hours?: boolean;
+  /** Each cell shows as a coloured pill (the Audit Log's Change Type, #976). */
+  pill?: boolean;
   align?: "left" | "right" | "center";
+  /** "sign": green when positive, red when negative (a margin, #971). */
+  tone?: "sign";
+};
+
+/** The Audit Log's Change Type pills (#976), coloured as FreshBooks does. */
+const PILL_COLOURS: Record<string, string> = {
+  Create: "green",
+  Delete: "red",
+  Edit: "blue",
+  "Settings Update": "purple",
+  "Status Change": "amber",
+  Undelete: "green",
 };
 
 type ReportRow = {
@@ -63,8 +89,22 @@ type ReportRow = {
   icon?: "cogs" | "none";
   currencySuffix?: boolean;
   href?: string;
-  /** Where each cell opens when they differ (an aging bucket's invoices, #967). */
+  /**
+   * Where each cell opens, by cell index. On a `clickable` row, its amounts (an aging bucket's
+   * invoices, #967); otherwise a link on the cell's text (a client, an invoice number, #969; a time entry's project, #975).
+   */
   cellHrefs?: Array<string | null>;
+  pinned?: boolean;
+  /** A link on the label (a client's name), #969. */
+  labelHref?: string;
+  /** The row's money is in this currency (All Currencies, #969). */
+  currency?: string;
+  /** A quieter second line under the label (Revenue by Client's primary contact). */
+  sublabel?: string;
+  /** Stable identifier for a collapsible section or parent row (#1003). */
+  rowKey?: string;
+  /** The `rowKey` of the parent row that folds this row when collapsed (#1003). */
+  parentKey?: string;
 };
 
 type Report = {
@@ -80,7 +120,14 @@ type Report = {
   columns: ReportColumn[];
   rows: ReportRow[];
   footnotes?: string[];
-  summaryCards?: Array<{ label: string; value: string | number; isMoney?: boolean }>;
+  summaryCards?: Array<{
+    label: string;
+    value: string | number;
+    isMoney?: boolean;
+    currency?: string;
+  }>;
+  /** Payments Collected: the payment methods it can be filtered to (#969). */
+  paymentMethods?: Array<{ value: string; label: string }>;
   /** Audit Log: the cursor of the next (older) page, when there is one. */
   nextCursor?: string;
   /** Time Entry Details: the team members it can be filtered to (#588). */
@@ -88,8 +135,21 @@ type Report = {
   /** Retainer Summary: the Client and Period filters' choices (#973). */
   retainerClients?: Array<{ value: string; label: string }>;
   retainerPeriods?: Array<{ value: string; label: string; client: string }>;
+  /** Tax Payments: the taxes it can be filtered to (#970). */
+  taxes?: Array<{ value: string; label: string }>;
+  /** Choices for the report's own filters that come from its data (Item Sales' items, #966). */
+  filterOptions?: Record<string, Array<{ value: string; label: string }>>;
+  /** Time Entry Details and Profitability reports: the projects the Project filter offers (#971, #975). */
+  projects?: Array<{ value: string; label: string }>;
+  /** Time Entry Details: Customize Report offers the rate and cost columns (#975). */
+  rateColumns?: boolean;
+  /** Audit Log: the entry types its filter offers (#976). */
+  auditEntryTypes?: Array<{ value: string; label: string }>;
   generatedAt: string;
 };
+
+/** The Currency select's All Currencies choice (#969); `allCurrencies=1` in the URL. */
+const ALL_CURRENCIES = "*";
 
 type ReportIconKind =
   | "invoice-details"
@@ -569,16 +629,9 @@ export function ReportsPage() {
     reports: c.reports.filter((r) => canRun(r.id)),
   })).filter((c) => c.reports.length > 0);
 
-  // Build 4 clipboard slots for Favorite Reports
   const favReports = favorites
     .map((id) => ALL_REPORTS.find((r) => r.id === id))
     .filter((r): r is ReportDef => Boolean(r) && canRun(r!.id));
-  const clipboardSlots: Array<ReportDef | null> = [
-    favReports[0] ?? null,
-    favReports[1] ?? null,
-    favReports[2] ?? null,
-    favReports[3] ?? null,
-  ];
 
   return (
     <div style={{ maxWidth: 920, paddingBottom: 48 }}>
@@ -619,15 +672,19 @@ export function ReportsPage() {
         >
           Favorite Reports
         </h2>
-        <div
-          style={{
-            display: "flex",
-            gap: 14,
-            flexWrap: "wrap",
-          }}
-        >
-          {clipboardSlots.map((slot, idx) =>
-            slot ? (
+        {favReports.length === 0 ? (
+          <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
+            Star a report to keep it here.
+          </p>
+        ) : (
+          <div
+            style={{
+              display: "flex",
+              gap: 14,
+              flexWrap: "wrap",
+            }}
+          >
+            {favReports.map((slot) => (
               <div
                 key={slot.id}
                 onClick={() => go(slot.id)}
@@ -760,107 +817,9 @@ export function ReportsPage() {
                   />
                 </div>
               </div>
-            ) : (
-              <div
-                key={`empty-slot-${idx}`}
-                className="report-fav-empty"
-                style={{
-                  width: 170,
-                  height: 210,
-                  background: "var(--surface)",
-                  border: "1px solid var(--border)",
-                  borderRadius: 6,
-                  position: "relative",
-                  padding: "22px 18px 18px",
-                  display: "flex",
-                  flexDirection: "column",
-                  alignItems: "center",
-                }}
-              >
-                {/* Top gray clipboard clip */}
-                <div
-                  style={{
-                    position: "absolute",
-                    top: -6,
-                    left: "50%",
-                    transform: "translateX(-50%)",
-                    width: 68,
-                    height: 10,
-                    background: "var(--border)",
-                    borderRadius: "4px 4px 2px 2px",
-                  }}
-                />
-
-                {/* Empty circle ring */}
-                <div
-                  style={{
-                    width: 44,
-                    height: 44,
-                    borderRadius: "50%",
-                    border: "2.5px solid var(--accent-border)",
-                    marginTop: 6,
-                  }}
-                />
-
-                {/* Horizontal divider bar */}
-                <div
-                  style={{
-                    width: "92%",
-                    height: 2,
-                    background: "var(--border-strong)",
-                    marginTop: 14,
-                    marginBottom: 14,
-                  }}
-                />
-
-                {/* 3 gray skeleton lines + secondary block */}
-                <div
-                  style={{
-                    width: "92%",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
-                    alignItems: "center",
-                  }}
-                >
-                  <div
-                    style={{
-                      width: "68%",
-                      height: 7,
-                      background: "var(--surface-muted)",
-                      borderRadius: 2,
-                    }}
-                  />
-                  <div
-                    style={{
-                      width: "100%",
-                      height: 7,
-                      background: "var(--border)",
-                      borderRadius: 2,
-                      marginTop: 4,
-                    }}
-                  />
-                  <div
-                    style={{
-                      width: "92%",
-                      height: 7,
-                      background: "var(--surface-muted)",
-                      borderRadius: 2,
-                    }}
-                  />
-                  <div
-                    style={{
-                      width: "78%",
-                      height: 7,
-                      background: "var(--surface-muted)",
-                      borderRadius: 2,
-                    }}
-                  />
-                </div>
-              </div>
-            ),
-          )}
-        </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* All 5 Report Categories in a 2-Column Card Grid */}
@@ -1037,6 +996,7 @@ function reportPrintCss(wide: boolean): string {
     border: 0 !important; box-shadow: none !important; padding: 0 !important; min-height: 0 !important;
   }
   .report-print-area .no-print { display: none !important; }
+  .report-print-area tr.report-row-collapsed { display: table-row !important; }
   .report-print-area .report-table-scroll { overflow: visible !important; }
   .report-print-area table { width: 100% !important; min-width: 0 !important; table-layout: auto; }
   .report-print-area th, .report-print-area td { position: static !important; }
@@ -1112,12 +1072,20 @@ function ReportDetailView() {
   const appliedEnd = appliedPeriod.end;
   const appliedMethod: "accrual" | "cash" = search.method ?? "accrual";
   // Reports that ignore the currency don't offer it (#962).
-  const appliedCurrency = filters.currency ? (search.currency ?? "") : "";
+  // All Currencies (#969) is `allCurrencies=1` in the URL, ALL_CURRENCIES here.
+  const appliedCurrency = !filters.currency
+    ? ""
+    : filters.allCurrencies && search.allCurrencies
+      ? ALL_CURRENCIES
+      : (search.currency ?? "");
   // The report's own filters (Compare Totals, Payment For, Team Member, Clients, Group By…).
   const appliedFilters: Partial<Record<ReportFilterParam, string>> = {};
   for (const field of filters.fields) {
     const param = fieldParam(field);
-    const value = search[param];
+    // Item Sales (#1002): keep legacy single-item `?item=` links working as `items`.
+    const value =
+      search[param] ??
+      (param === "items" && search.item ? joinEncodedValues([search.item]) : undefined);
     if (value) appliedFilters[param] = value;
   }
   // General Ledger only: one account, when opened from the Chart of Accounts.
@@ -1125,14 +1093,15 @@ function ReportDetailView() {
   // Audit Log only: one record's changes, when opened from an invoice's View Audit Log.
   const appliedRecord = reportId === "audit-log" ? (search.record ?? "") : "";
   // Time Entry Details and the profitability reports only: one project, as from its Reports tab.
-  const appliedProject = [
+  // A report with a Project filter in its drawer keeps it with the other filters instead.
+  const projectReport = [
     "time-entry-details",
     "project-profitability",
     "profitability-summary",
     "profitability-details",
-  ].includes(reportId)
-    ? (search.project ?? "")
-    : "";
+  ].includes(reportId);
+  const projectIsField = filters.fields.some((f) => fieldParam(f) === "project");
+  const appliedProject = projectReport && !projectIsField ? (search.project ?? "") : "";
   // Sortable headers (#962): the column and direction, kept in the URL.
   const sortKey = filters.sortable ? (search.sort ?? "") : "";
   const sortOrder: SortDirection = search.order === "desc" ? "desc" : "asc";
@@ -1162,8 +1131,8 @@ function ReportDetailView() {
     setDrawerOpenState(next);
   };
 
-  // Paper expansion & menus
-  const [expanded, setExpanded] = useState(false);
+  // Paper expansion & menus (#1078: manual override resets when navigating to another report)
+  const [sheetWidthOverride, setSheetWidthOverride] = useState<SheetWidthOverride>(null);
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [sendOpen, setSendOpen] = useState(false);
 
@@ -1183,7 +1152,9 @@ function ReportDetailView() {
     }
     const next: ReportSearch = periodToSearch(draftPeriod, filters);
     if (draftMethod === "cash") next.method = "cash";
-    if (draftCurrency && filters.currency) next.currency = draftCurrency;
+    if (draftCurrency === ALL_CURRENCIES && filters.allCurrencies) next.allCurrencies = 1;
+    else if (draftCurrency && draftCurrency !== ALL_CURRENCIES && filters.currency)
+      next.currency = draftCurrency;
     for (const field of filters.fields) {
       const param = fieldParam(field);
       const value = draftFilters[param];
@@ -1200,7 +1171,11 @@ function ReportDetailView() {
     setDrawerOpenState(false);
     // Name only what this report uses: no currency on the Audit Log, no method on most (#962).
     const applied = [
-      filters.currency ? draftCurrency || profile.currency : "",
+      filters.currency
+        ? draftCurrency === ALL_CURRENCIES
+          ? "All Currencies"
+          : draftCurrency || profile.currency
+        : "",
       hasMethod ? (draftMethod === "cash" ? "Cash" : "Accrual") : "",
     ].filter(Boolean);
     toast(
@@ -1219,7 +1194,8 @@ function ReportDetailView() {
         ? { asOf: appliedEnd, end: appliedEnd, method: appliedMethod }
         : { start: appliedStart, end: appliedEnd, method: appliedMethod },
     );
-    if (appliedCurrency) qs.set("currency", appliedCurrency);
+    if (appliedCurrency === ALL_CURRENCIES) qs.set("allCurrencies", "1");
+    else if (appliedCurrency) qs.set("currency", appliedCurrency);
     for (const [param, value] of Object.entries(appliedFilters)) if (value) qs.set(param, value);
     if (appliedAccount) qs.set("account", appliedAccount);
     if (appliedRecord) qs.set("record", appliedRecord);
@@ -1246,7 +1222,10 @@ function ReportDetailView() {
     queryFn: () => fetchReport(auditCursor),
   });
 
-  const cur = data?.currency || appliedCurrency || profile.currency;
+  const cur =
+    data?.currency ||
+    (appliedCurrency !== ALL_CURRENCIES ? appliedCurrency : "") ||
+    profile.currency;
   const currencyOptions = (
     data?.availableCurrencies?.length ? data.availableCurrencies : [cur]
   ).map((c) => ({
@@ -1259,7 +1238,7 @@ function ReportDetailView() {
     isProfitLoss ||
     reportId === "revenue-by-client" ||
     reportId === "recurring-revenue";
-  const isSheetExpanded = expanded || isWideReport;
+  const isSheetExpanded = resolveSheetExpanded(reportId, isWideReport, sheetWidthOverride);
 
   // The rows as shown: sorted by the chosen header, groups and totals in place.
   const sortIndex = sortKey && data ? data.columns.findIndex((c) => c.key === sortKey) : -1;
@@ -1267,6 +1246,22 @@ function ReportDetailView() {
     () => (data && sortIndex >= 0 ? sortReportRows(data.rows, sortIndex, sortOrder) : data?.rows),
     [data, sortIndex, sortOrder],
   );
+  // Collapsible sections (#1003): default expanded, reset when switching reports or filters.
+  const [collapsedState, setCollapsedState] = useState<{ key: string; keys: Set<string> }>({
+    key: reportKey,
+    keys: new Set(),
+  });
+  const collapsedKeys = useMemo(
+    () => (collapsedState.key === reportKey ? collapsedState.keys : new Set<string>()),
+    [collapsedState, reportKey],
+  );
+  const toggleRowCollapsed = (rowKey: string) =>
+    setCollapsedState((prev) => ({
+      key: reportKey,
+      keys: toggleCollapsedKey(prev.key === reportKey ? prev.keys : new Set<string>(), rowKey),
+    }));
+  const collapsibleKeys = useMemo(() => collapsibleRowKeys(shownRows ?? []), [shownRows]);
+  const parentByKey = useMemo(() => buildParentMap(shownRows ?? []), [shownRows]);
   const sortBy = (key: string) => {
     const next: ReportSearch = { ...search, sort: key, order: "asc" };
     if (key === sortKey) next.order = sortOrder === "asc" ? "desc" : "asc";
@@ -1322,21 +1317,26 @@ function ReportDetailView() {
       return String(cell);
     }
 
+    if (col?.pill && typeof cell === "string" && (!row.kind || row.kind === "line"))
+      return <span className={`badge ${PILL_COLOURS[cell] ?? "gray"}`}>{cell}</span>;
+
     // Hours are a number in the data (so a CSV export adds up) and read "1.50h" on screen (#975).
     if (col?.hours && typeof cell === "number") return `${cell.toFixed(2)}h`;
 
     if (col?.num && typeof cell === "number") {
+      // All Currencies (#969): each row in its own currency.
+      const rowCur = row.currency ?? cur;
       if (row.kind === "total") {
         // Total labels already name the currency ("Net Profit (USD)"), so no code suffix here.
-        return formatMoney2(cell, cur);
+        return formatMoney2(cell, rowCur);
       }
       if (row.kind === "subtotal") {
-        return formatMoney2(cell, cur);
+        return formatMoney2(cell, rowCur);
       }
       if (isProfitLoss) {
-        return formatNumber2(cell, cur);
+        return formatNumber2(cell, rowCur);
       }
-      return money(cell, cur);
+      return money(cell, rowCur);
     }
 
     // A date column (Issue Date, Due Date, Date): the business's date format (#692).
@@ -1527,9 +1527,10 @@ function ReportDetailView() {
         <Settings size={18} />
       </button>
 
-      {/* Centered White Paper Report Sheet (max-width: 880px, or 100% when Expand is toggled or >6 columns) */}
+      {/* Centered White Paper Report Sheet (max-width: 880px, or 100% when expanded) */}
       <div
         className="ui-paper-sheet report-print-area"
+        data-expanded={isSheetExpanded ? "true" : "false"}
         style={{
           maxWidth: isSheetExpanded ? "100%" : 880,
           margin: "0 auto",
@@ -1598,7 +1599,7 @@ function ReportDetailView() {
                 </button>
               </div>
             ) : null}
-            {appliedProject ? (
+            {projectReport && search.project ? (
               <div className="no-print" style={{ fontSize: 13 }}>
                 <button
                   type="button"
@@ -1649,10 +1650,12 @@ function ReportDetailView() {
               </span>
             </button>
 
-            {/* Top-right ↗ Expand pill button */}
+            {/* Top-right Expand / Collapse pill button */}
             <button
               type="button"
-              onClick={() => setExpanded((e) => !e)}
+              onClick={() =>
+                setSheetWidthOverride((prev) => toggleSheetExpanded(reportId, isWideReport, prev))
+              }
               style={{
                 background: "var(--text-muted)",
                 color: "#ffffff",
@@ -1673,6 +1676,40 @@ function ReportDetailView() {
           </div>
         </div>
 
+        {/* Quick filters (FreshBooks' chips: This Year, This Year vs Last Year…, #964). */}
+        {filters.quickFilters.length > 0 && (
+          <div
+            className="no-print"
+            role="group"
+            aria-label="Quick filters"
+            style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 14 }}
+          >
+            {filters.quickFilters.map((quick) => {
+              const active = isQuickFilterActive(search, quick);
+              return (
+                <button
+                  key={quick.label}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => applySearch(applyQuickFilter(search, quick))}
+                  style={{
+                    background: active ? "var(--accent-soft)" : "var(--surface)",
+                    color: active ? "var(--accent)" : "var(--text-secondary)",
+                    border: `1px solid ${active ? "var(--accent)" : "var(--border-strong)"}`,
+                    borderRadius: 999,
+                    padding: "4px 12px",
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  {quick.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* The report's Summary figures, above its table (FreshBooks' top Summary block, #963). */}
         {data?.summaryCards && data.summaryCards.length > 0 && (
           <ReportSummaryCards cards={data.summaryCards} currency={cur} />
@@ -1691,6 +1728,8 @@ function ReportDetailView() {
             role="region"
             aria-label={`${data.title ?? def.title} table`}
             style={{
+              width: "100%",
+              minWidth: 0,
               overflowX: "auto",
               borderBottom: "1px solid var(--border)",
               paddingBottom: 6,
@@ -1783,6 +1822,13 @@ function ReportDetailView() {
                   const isSection = row.kind === "section";
                   const isSubtotal = row.kind === "subtotal";
                   const isTotal = row.kind === "total";
+                  const hiddenByCollapse = isRowCollapsedByAncestor(
+                    row,
+                    collapsedKeys,
+                    parentByKey,
+                  );
+                  const isCollapsible = Boolean(row.rowKey && collapsibleKeys.has(row.rowKey));
+                  const isRowCollapsed = Boolean(row.rowKey && collapsedKeys.has(row.rowKey));
                   const indentPx = compact
                     ? row.indentLevel === 2
                       ? 26
@@ -1798,7 +1844,9 @@ function ReportDetailView() {
                   return (
                     <tr
                       key={rIdx}
+                      className={hiddenByCollapse ? "report-row-collapsed" : undefined}
                       style={{
+                        ...(hiddenByCollapse ? { display: "none" } : {}),
                         borderTop: isTotal
                           ? "3px double var(--border-strong)"
                           : isSubtotal
@@ -1835,15 +1883,75 @@ function ReportDetailView() {
                             gap: 5,
                           }}
                         >
+                          {isCollapsible && (
+                            <button
+                              type="button"
+                              className="no-print"
+                              aria-expanded={!isRowCollapsed}
+                              aria-label={`${isRowCollapsed ? "Expand" : "Collapse"} ${row.label}`}
+                              onClick={() => toggleRowCollapsed(row.rowKey!)}
+                              style={{
+                                background: "none",
+                                border: 0,
+                                padding: 0,
+                                margin: 0,
+                                cursor: "pointer",
+                                color: "var(--text-muted)",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                width: 16,
+                                height: 16,
+                                flexShrink: 0,
+                              }}
+                            >
+                              {isRowCollapsed ? (
+                                <ChevronRight size={13} aria-hidden="true" />
+                              ) : (
+                                <ChevronDown size={13} aria-hidden="true" />
+                              )}
+                            </button>
+                          )}
                           {row.icon === "cogs" && (
                             <FileText
                               size={12}
                               style={{ color: "var(--text-muted)", flexShrink: 0 }}
                             />
                           )}
-                          {/* A General Ledger row's date, in the business's date format (#761). */}
-                          <span>{formatDateText(row.label)}</span>
+                          {/* A General Ledger row's date, in the business's date format (#761).
+                              A row that opens something opens it from its name too (#1000). */}
+                          {row.labelHref ? (
+                            <Link to={row.labelHref} style={{ color: "var(--accent)" }}>
+                              {formatDateText(row.label)}
+                            </Link>
+                          ) : row.clickable && row.href ? (
+                            <a
+                              href={row.href}
+                              onClick={(e) => {
+                                if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                                e.preventDefault();
+                                navigate({ href: row.href! });
+                              }}
+                              style={{ color: "inherit" }}
+                            >
+                              {formatDateText(row.label)}
+                            </a>
+                          ) : (
+                            <span>{formatDateText(row.label)}</span>
+                          )}
                         </span>
+                        {row.sublabel && (
+                          <div
+                            style={{
+                              fontSize: compact ? 10.5 : 11.5,
+                              fontWeight: 400,
+                              color: "var(--text-muted)",
+                              marginTop: 2,
+                            }}
+                          >
+                            {row.sublabel}
+                          </div>
+                        )}
                       </td>
 
                       {row.cells.map((cell, cIdx) => {
@@ -1860,7 +1968,13 @@ function ReportDetailView() {
                           Boolean(row.badgeCells) &&
                           typeof cell === "string" &&
                           cell !== "0%" &&
+                          cell !== "—" &&
                           !cell.startsWith("-");
+                        // A margin column (#971): green above zero, red below.
+                        const sign =
+                          col?.tone === "sign" && typeof cell === "string"
+                            ? Math.sign(Number.parseFloat(cell)) || 0
+                            : 0;
 
                         return (
                           <td
@@ -1881,20 +1995,35 @@ function ReportDetailView() {
                               textAlign: isNum || row.badgeCells ? "right" : "left",
                               fontWeight: isSubtotal || isTotal || row.badgeCells ? 700 : 400,
                               fontSize: compact ? 11.5 : isTotal ? 13.5 : 13,
-                              color: isGreenMargin
-                                ? "var(--ui-green)"
-                                : isPositiveClickable
-                                  ? "var(--accent)"
-                                  : "var(--text)",
+                              color:
+                                isGreenMargin || sign > 0
+                                  ? "var(--ui-green)"
+                                  : sign < 0
+                                    ? "var(--danger-text)"
+                                    : isPositiveClickable
+                                      ? "var(--accent)"
+                                      : "var(--text)",
                               cursor: isPositiveClickable ? "pointer" : "default",
                               // Long text (a time entry's whole note, #975) wraps instead of
-                              // stretching the table.
-                              ...(!isNum && typeof cell === "string" && cell.length > 60
-                                ? { whiteSpace: "normal", minWidth: 260, overflowWrap: "anywhere" }
+                              // stretching the table, and keeps the note's line breaks.
+                              ...(!isNum &&
+                              typeof cell === "string" &&
+                              (cell.length > 60 || cell.includes("\n"))
+                                ? {
+                                    whiteSpace: "pre-line",
+                                    minWidth: 260,
+                                    overflowWrap: "anywhere",
+                                  }
                                 : { whiteSpace: "nowrap" }),
                             }}
                           >
-                            {renderCell(row, cell, cIdx)}
+                            {!row.clickable && row.cellHrefs?.[cIdx] && cell !== "" ? (
+                              <Link to={row.cellHrefs[cIdx]!} style={{ color: "var(--accent)" }}>
+                                {renderCell(row, cell, cIdx)}
+                              </Link>
+                            ) : (
+                              renderCell(row, cell, cIdx)
+                            )}
                           </td>
                         );
                       })}
@@ -2206,6 +2335,9 @@ function ReportDetailView() {
                     onChange={(e) => setDraftCurrency(e.target.value)}
                     style={{ width: "100%" }}
                   >
+                    {filters.allCurrencies && (
+                      <option value={ALL_CURRENCIES}>All Currencies</option>
+                    )}
                     {currencyOptions.map((c) => (
                       <option key={c.value} value={c.value}>
                         {c.label}
@@ -2266,7 +2398,7 @@ function ReportSummaryCards({
   const shown = (card: (typeof cards)[number]) => {
     const num = typeof card.value === "number" ? card.value : Number(card.value);
     if (card.isMoney && card.value !== "" && Number.isFinite(num))
-      return formatMoney2(num, currency);
+      return formatMoney2(num, card.currency ?? currency);
     if (typeof card.value === "number")
       return new Intl.NumberFormat(defaultLocale(), { maximumFractionDigits: 2 }).format(
         card.value,

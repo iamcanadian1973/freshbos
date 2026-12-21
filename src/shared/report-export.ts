@@ -4,7 +4,13 @@
  */
 import { toCsv } from "./csv";
 
-export type ReportTableColumn = { key: string; label: string; num?: boolean };
+export type ReportTableColumn = {
+  key: string;
+  label: string;
+  num?: boolean;
+  /** A number of hours: "8.02h" on screen and on paper, the plain number in a CSV. */
+  hours?: boolean;
+};
 export type ReportTableRow = {
   label: string;
   cells: Array<string | number>;
@@ -13,6 +19,8 @@ export type ReportTableRow = {
   indentLevel?: 0 | 1 | 2;
   /** Stays where it is when sorting: a summary or notice row ("Showing the top 200 of 203"). */
   pinned?: boolean;
+  /** The row's money is in this currency, not the report's (All Currencies, #969). */
+  currency?: string;
 };
 export type ReportTable = {
   type?: string;
@@ -39,7 +47,8 @@ export function reportCsvRows(
       if (!r.cells.some((c) => c !== "" && c !== null && c !== undefined)) continue;
     }
     const entries: Array<[string, string | number]> = [
-      ["Group", r.kind === "section" ? r.label : group],
+      // A pinned row (the report's own summary and totals) belongs to no group (#1011 review).
+      ["Group", r.kind === "section" ? r.label : r.pinned ? "" : group],
       [report.columns[0]?.label || "Account / Item", r.label],
       ...r.cells.map((c, i): [string, string | number] => [
         report.columns[i + 1]?.label ?? `Col ${i + 1}`,
@@ -99,8 +108,9 @@ function compareCells(
   b: string | number | undefined,
   dir: SortDirection,
 ): number {
-  const emptyA = a === "" || a === null || a === undefined;
-  const emptyB = b === "" || b === null || b === undefined;
+  // "—" (nothing to show, as a rate with no capacity) sorts with the empty cells, last (#974).
+  const emptyA = a === "" || a === null || a === undefined || a === "—";
+  const emptyB = b === "" || b === null || b === undefined || b === "—";
   if (emptyA || emptyB) return emptyA === emptyB ? 0 : emptyA ? 1 : -1;
   const na = numeric(a);
   const nb = numeric(b);

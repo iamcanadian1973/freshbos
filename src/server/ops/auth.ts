@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { APP_NAME } from "../../shared/app-info";
 import { runAfterResponse } from "../app-context";
-import { validatePasswordPolicy } from "../security/passwords";
+import { MAX_PASSWORD_LENGTH, validatePasswordPolicy } from "../security/passwords";
 import {
   activateInvitedMember,
   findLoginMember,
@@ -32,6 +32,7 @@ import {
   sendAccountEmail,
 } from "../services/account-mail";
 import { getBusinessProfile, isValidTimezone } from "../settings-store";
+import { deleteSubscriptionByEndpoint, deleteUserSubscriptions } from "../notifications/push";
 import { buildSessionPayload, emailLinkBase, INACTIVE_STATUSES, toSessionUser } from "./session";
 import { accessItems, markAccessReview } from "./access-review";
 import { businessLinkParam, nonPrimaryBusinessId } from "../business-context";
@@ -95,6 +96,7 @@ export const LoginInput = z.object({
   identifier: looseText,
   email: looseText,
   username: looseText,
+  inviteToken: looseText,
   password: z
     .unknown()
     .optional()
@@ -170,6 +172,10 @@ export const login = defineOp({
       );
     }
 
+    // Reject oversized passwords before the account lookup so existing and unknown addresses take
+    // the exact same path without hashing.
+    if (password.length > MAX_PASSWORD_LENGTH) throw await failed();
+
     const identity = ctx.services.identity;
     /** Signed in, for a business other than this one: the browser opens that one. */
     const openElsewhere = async (elsewhere: {
@@ -211,11 +217,20 @@ export const login = defineOp({
       return openElsewhere(elsewhere);
     }
     // Invited with a login whose email isn't confirmed: signing in here doesn't join, as Accept
-    // doesn't (#809). They're signed in to a business they belong to, where they can confirm it.
-    const unconfirmedInvite =
+    // doesn't (#809). Opening an emailed invite link from this business (or the install) and
+    // proving the password confirms the address for that sender (#954); a copied link never does.
+    let unconfirmedInvite =
       member.status === "Invited" && !(await identity.isEmailVerified(member.userSourceId));
-    if (INACTIVE_STATUSES.has(member.status) || unconfirmedInvite) {
+    let passwordChecked = false;
+    if (unconfirmedInvite && input.inviteToken?.trim()) {
       if (!(await identity.verifyPassword(member.userSourceId, password))) throw await failed();
+      passwordChecked = true;
+      if (await identity.confirmEmailedInvite(member.userSourceId, input.inviteToken.trim()))
+        unconfirmedInvite = false;
+    }
+    if (INACTIVE_STATUSES.has(member.status) || unconfirmedInvite) {
+      if (!passwordChecked && !(await identity.verifyPassword(member.userSourceId, password)))
+        throw await failed();
       // Left (or removed from) this business but still in another (#748): open that one.
       const loginEmail = await identity.loginEmailOf(member.userSourceId);
       const elsewhere = loginEmail
@@ -242,7 +257,26 @@ export const login = defineOp({
     if (!result.ok) throw await failed();
     for (const cookie of result.cookies) ctx.appendHeader("Set-Cookie", cookie);
     await accountLimit.reset();
-    if (member.status === "Invited") activateInvitedMember(db, member.userSourceId);
+    if (member.status === "Invited") {
+      activateInvitedMember(db, member.userSourceId);
+      markHasPassword(sqlite, member.userSourceId);
+      // Until now the member kept the name typed in the invite; once accepted, take their own (#753).
+      const profile = await identity.profileOf(member.userSourceId);
+      if (profile) applyPersonalProfile(ctx, member, profile);
+      else {
+        const own = await identity.nameOf(member.userSourceId);
+        if (own) {
+          try {
+            updateTeamMemberRecord(db, member.userSourceId, own);
+          } catch (err) {
+            console.warn("Couldn't take the member's own name:", err);
+          }
+        }
+      }
+      ctx.services.recordEvent("auth.invite_accepted", "auth-api", {
+        userSourceId: member.userSourceId,
+      });
+    }
     if (result.twoFactorRequired) {
       return {
         ok: true as const,
@@ -347,10 +381,31 @@ export function requestInfo(ctx: OpContext) {
   };
 }
 
-/** POST /api/auth/logout: revokes the session server-side and clears the cookie. */
+export const LogoutInput = z.object({
+  pushEndpoint: z.string().trim().max(2048).nullable().optional(),
+});
+
+/** POST /api/auth/logout: revokes the session server-side, clears this browser's push subscription, and clears the cookie. */
 export const logout = defineOp({
   access: "public",
-  run: async (ctx) => {
+  input: LogoutInput,
+  run: async (ctx, input) => {
+    const pushEndpoint = input.pushEndpoint?.trim() || null;
+    if (pushEndpoint) {
+      const userId =
+        ctx.session?.userSourceId ??
+        ctx.principalUserId ??
+        (
+          await ctx.services.identity.whoIs({
+            url: ctx.request.url,
+            forwardedProto: ctx.request.forwardedProto,
+            authorization: ctx.request.authorization,
+            cookie: ctx.request.cookie,
+          })
+        )?.userId ??
+        null;
+      if (userId) deleteSubscriptionByEndpoint(ctx.db, userId, pushEndpoint);
+    }
     // Revoke whatever token was sent, even when its member has since been disabled.
     const raw = parseSessionTokenFromHeaders({
       authorization: ctx.request.authorization ?? undefined,
@@ -470,14 +525,24 @@ export const forgotPassword = defineOp({
 
 export const CheckResetTokenInput = z.object({ token: z.string().max(512).default("") });
 
-/** GET /api/auth/reset-password?token=: is this reset/invite link still valid, and for whom? */
+/**
+ * GET /api/auth/reset-password?token=: is this reset/invite link still valid, and for whom?
+ * For invite tokens, returns the same neutral shape (`purpose: "invite"`) whether or not the
+ * address already has a Freshbos login (#954), and never reveals membership in another business.
+ */
 export const checkResetToken = defineOp({
   access: "public",
   input: CheckResetTokenInput,
   run: async (ctx, { token }) => {
     const found = await ctx.services.identity.peekUserToken(token);
     if (!found) throw new OpError(400, INVALID_LINK, { valid: false });
-    const member = getTeamMemberByUserId(ctx.db, found.userSourceId);
+    const wrongBusiness =
+      found.purpose === "invite" &&
+      Boolean(found.businessId) &&
+      found.businessId !== (await ctx.services.identity.businessId());
+    const member = wrongBusiness ? null : getTeamMemberByUserId(ctx.db, found.userSourceId);
+    if (found.purpose === "invite" && member && member.status !== "Invited")
+      throw new OpError(400, INVALID_LINK, { valid: false });
     return {
       ok: true as const,
       valid: true,
@@ -519,17 +584,26 @@ export const resetPassword = defineOp({
     if (!policy.ok) throw new OpError(400, policy.error);
     const peeked = await identity.peekUserToken(input.token);
     if (!peeked) throw new OpError(400, INVALID_LINK);
-    // An invite link never sets the password of a login that already has one of its own.
-    if (peeked.purpose === "invite" && (await identity.hasCredential(peeked.userSourceId)))
-      throw new OpError(400, INVALID_LINK);
     // Checked before the link is used up (#749): a request that reached a business the person
-    // isn't in (a link without its `&business=`) leaves the link working.
-    const found = getTeamMemberByUserId(db, peeked.userSourceId);
+    // isn't in (a link without its `&business=`) leaves the link working. Checked before the
+    // existing-login refusal so cross-business requests answer the same for new and existing logins.
+    const wrongBusiness =
+      peeked.purpose === "invite" &&
+      Boolean(peeked.businessId) &&
+      peeked.businessId !== (await identity.businessId());
+    const found = wrongBusiness ? null : getTeamMemberByUserId(db, peeked.userSourceId);
     if (!found)
       throw new OpError(
         404,
         "This link is for another business. Open it again from the email, without changing it.",
       );
+    // An invite link never sets or overwrites the password of a login that already has one (#954).
+    if (
+      peeked.purpose === "invite" &&
+      ((await identity.hasCredential(peeked.userSourceId)) ||
+        (await identity.hasEstablishedLogin(peeked.userSourceId)))
+    )
+      throw new OpError(400, INVALID_LINK);
     if (INACTIVE_STATUSES.has(found.status)) throw new OpError(403, "This account is disabled.");
     const consumed = await identity.consumeUserToken(input.token);
     if (!consumed || consumed.userSourceId !== found.userSourceId)
@@ -549,6 +623,7 @@ export const resetPassword = defineOp({
       join: joining,
     });
     markHasPassword(sqlite, member.userSourceId);
+    deleteUserSubscriptions(db, member.userSourceId);
     if (viaInvite) activateInvitedMember(db, member.userSourceId);
     else await afterPasswordChange(ctx, member, "reset");
     // With two-factor authentication on, a reset link alone doesn't sign in: the member signs in
@@ -578,7 +653,7 @@ export const resetPassword = defineOp({
 async function afterPasswordChange(
   ctx: OpContext,
   member: TeamMemberRecord,
-  how: "reset" | "changed",
+  how: "reset" | "changed" | "admin",
 ): Promise<void> {
   const { tokens, apps } = await accessItems(ctx, member.userSourceId);
   if (tokens.length || apps.length) await markAccessReview(ctx, member.userSourceId);
@@ -601,12 +676,20 @@ async function afterPasswordChange(
   const what =
     how === "reset"
       ? "was just reset, and every signed-in browser was signed out"
-      : "was just changed, and every other signed-in browser was signed out";
+      : how === "admin"
+        ? "was just reset by an administrator, and every signed-in browser was signed out"
+        : "was just changed, and every other signed-in browser was signed out";
+  const ifNotYou =
+    how === "reset"
+      ? "If you didn't reset your password"
+      : how === "admin"
+        ? "If you didn't ask for this"
+        : "If you didn't change your password";
   const body = `Hi ${member.firstName || "there"},\n\nThe password for your ${APP_NAME} account ${what}.\n\n${
     access.length
-      ? `These still have access to your account:\n\n${access.join("\n")}\n\nIf you didn't ${how === "reset" ? "reset" : "change"} your password, or you don't recognise one of them, revoke them under AI Assistants${base ? ` (${base}/settings/mcp)` : ""}.`
+      ? `These still have access to your account:\n\n${access.join("\n")}\n\n${ifNotYou}, or you don't recognise one of them, revoke them under AI Assistants${base ? ` (${base}/settings/mcp)` : ""}.`
       : "No API tokens or connected apps have access to your account."
-  }\n\nIf you didn't ${how === "reset" ? "reset" : "change"} your password, reset it again now and tell the account owner.\n\n${APP_NAME}`;
+  }\n\n${ifNotYou}, reset it again now and tell the account owner.\n\n${APP_NAME}`;
   runAfterResponse(ctx.services, "Password changed email", () =>
     sendAccountEmail(ctx, route, {
       entityType: "auth_password_changed",
@@ -741,6 +824,7 @@ export const changePassword = defineOp({
       keepToken: auth.token,
     });
     markHasPassword(sqlite, auth.userSourceId);
+    deleteUserSubscriptions(ctx.db, auth.userSourceId);
     await afterPasswordChange(ctx, auth.member, "changed");
     ctx.services.recordEvent("auth.change_password", "auth-api", {
       userSourceId: auth.userSourceId,
@@ -935,6 +1019,7 @@ export const updateProfile = defineOp({
         keepToken: auth.token,
       });
       markHasPassword(sqlite, auth.userSourceId);
+      deleteUserSubscriptions(db, auth.userSourceId);
       await afterPasswordChange(ctx, updated, "changed");
     }
     // One profile across the person's businesses (#729): kept in the directory, and the route
@@ -987,13 +1072,18 @@ export const adminSetPassword = defineOp({
     if (!member) throw new OpError(404, `No user found for "${input.identifier}".`);
     const policy = validatePasswordPolicy(input.password);
     if (!policy.ok) throw new OpError(400, policy.error);
+    const hadPassword = await ctx.services.identity.hasCredential(member.userSourceId);
     // The install's operator (ADMIN_SEED_TOKEN) may also make an invited member a member.
     await ctx.services.identity.setPassword(member.userSourceId, policy.password, {
       revokeSessions: true,
       join: member.status === "Invited",
     });
     markHasPassword(ctx.sqlite, member.userSourceId);
+    deleteUserSubscriptions(ctx.db, member.userSourceId);
     if (member.status === "Invited") activateInvitedMember(ctx.db, member.userSourceId);
+    if (hadPassword || member.status !== "Invited") {
+      await afterPasswordChange(ctx, member, "admin");
+    }
     ctx.services.recordEvent("auth.admin_set_password", "admin-api", {
       userSourceId: member.userSourceId,
     });

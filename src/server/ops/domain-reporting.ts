@@ -24,6 +24,8 @@ import {
   generateReportPdfBuffer,
   pdfWithFonts,
   loadClientStatements,
+  loadStatementCurrencies,
+  statementCurrencyProblem,
   renderClientStatementHtml,
   renderEstimatePdfHtml,
   renderInvoicePdfHtml,
@@ -146,9 +148,13 @@ export const ReportInput = z.object({
   account: z.string().max(300).optional(),
   /** Audit Log: one record's changes, as "<resource>:<sourceId>". */
   record: z.string().max(120).optional(),
-  /** Payments Collected: "invoice" or "other-income" (FreshBooks' Payment For). */
+  /** Payments Collected: "invoice", "credit", "other-income" or "checkout-links" (Payment For). */
   paymentFor: reportParam,
-  /** Time Entry Details: one team member's time (their user id, #588). */
+  /** Payments Collected: one or more payment methods, comma-separated (#969, #996). */
+  paymentMethod: z.string().max(1000).optional(),
+  /** Payments Collected: "1" for every currency (#969). */
+  allCurrencies: reportParam,
+  /** Time Entry Details and Team Utilization: one team member's time (their user id, #588, #974). */
   teamMember: z.string().max(200).optional(),
   /** Time Entry Details and Project Profitability: one project's source id. */
   project: z.string().max(100).optional(),
@@ -160,6 +166,46 @@ export const ReportInput = z.object({
   client: z.string().max(100).optional(),
   /** Retainer Summary (#973): one period, as "<retainerSourceId>:<periodStart>". */
   period: z.string().max(120).optional(),
+  /** Tax Payments: one tax's payments, by name (#970). */
+  tax: z.string().max(100).optional(),
+  /** Profit and Loss and Revenue by Client: "show" adds the % of Income column (#964). */
+  percentOfIncome: reportParam,
+  /** Compared reports: "amount", "percent" or "none" change columns (#964; both when unset). */
+  changes: reportParam,
+  /** Revenue by Client: "outstanding" for Total Outstanding (#964). */
+  revenueType: reportParam,
+  /** Item Sales: one item, by its name (single-item alias for `items`, #966). */
+  item: z.string().max(200).optional(),
+  /** Item Sales: one or more items, comma-separated with `,` and `%` percent-encoded (#1002). */
+  items: z.string().max(4000).optional(),
+  /** Invoice Details (comma-separated multi-select) and Item Sales: invoice statuses (#966, #1002). */
+  invoiceStatus: z.string().max(100).optional(),
+  /** Invoice Details: "paid" to apply the range to the paid date (#966). */
+  dateField: reportParam,
+  /** Reports with a Detail view: "details" (#966). */
+  view: reportParam,
+  /** Expense Report: "internal" or "clients" (#965). */
+  limitTo: reportParam,
+  /** Expense Report: "1" (or "true") omits personal expenses (#1008). */
+  excludePersonal: reportParam,
+  /** Journal Entry: "1" (or "true") includes automatic ledger postings (default: manual entries only, #1085). */
+  includeAutomatic: reportParam,
+  /** Time Entry Details: Hours / Statuses, "billed", "unbilled" or "non-billable" (#975). */
+  timeStatus: reportParam,
+  /** Customize Report: extra columns, comma-separated (Time Entry Details: rate, cost-rate, cost). */
+  columns: z.string().max(400).optional(),
+  /** Audit Log: one team member's changes (their user id), or "me" (Your Changes, #976). */
+  user: z.string().max(200).optional(),
+  /** Audit Log: create, delete, edit, settings, status or undelete (#976). */
+  changeType: reportParam,
+  /** Audit Log: one entry type (invoice, expense, bank-account, setting…, #976). */
+  entryType: reportParam,
+  /** Audit Log: one record, by its number or id (#976). */
+  entryNumber: z.string().max(100).optional(),
+  /** Profitability Details: "yes" adds a per-team-member labour breakdown under each project (#1007). */
+  showTeamMembers: reportParam,
+  /** Profit and Loss: "transactionType" groups rows by source document type (#1003). */
+  breakdown: reportParam,
   /** Audit Log: the previous page's `nextCursor`, for older events. */
   cursor: z.string().max(300).optional(),
 });
@@ -193,8 +239,21 @@ function runReportFor(
       : null;
   // Members who see only their own expenses see only those (and their own trips).
   const ownExpenses = scope.expenses === "own" ? { ownerIds: scope.ownerIds } : null;
+  // Team rates (Time Entry Details' Billable Rate and Cost columns) are for owners and admins, as
+  // Team Members shows them (#935).
+  const { member } = sessionOf(ctx);
+  const seesRates = member.permissions.capabilities.canEditTeamRoles === true;
+  // The Audit Log lists only the events of records the member's modules open (#976).
+  const modules = member.permissions.modules;
   return withRequestCache(db, () =>
-    runReport(db, type, params, { allowClient, ownTime, ownExpenses }),
+    runReport(db, type, params, {
+      allowClient,
+      ownTime,
+      ownExpenses,
+      seesRates,
+      currentUserSourceId: member.userSourceId,
+      modules,
+    }),
   );
 }
 
@@ -398,6 +457,8 @@ export const estimateDocument = defineOp({
 export const StatementInput = DocumentInput.extend({
   start: z.string().max(40).optional(),
   end: z.string().max(40).optional(),
+  /** The Currency filter (#968): one of the client's currencies; all of them when left out. */
+  currency: z.string().max(40).optional(),
   /** ?format=json: the statement's figures and rows, as the app's Statement modal shows them. */
   json: z.boolean().optional(),
 });
@@ -405,7 +466,10 @@ export const StatementInput = DocumentInput.extend({
 export const clientStatement = defineOp({
   access: "session",
   input: StatementInput,
-  run: async (ctx, { sourceId, binary, print, start, end, json }): Promise<DocumentResult> => {
+  run: async (
+    ctx,
+    { sourceId, binary, print, start, end, currency: rawCurrency, json },
+  ): Promise<DocumentResult> => {
     const { db, storage } = ctx;
     // A statement lists the client's invoices and payments: it needs those modules, not just
     // Clients (an employee sees clients they work with, never their billing). Invoices is the one
@@ -418,35 +482,34 @@ export const clientStatement = defineOp({
     }
     const periodProblem = statementPeriodProblem(start, end);
     if (periodProblem) throw new OpError(400, periodProblem);
-    assertVisible(
-      ctx,
-      "clients",
-      db.select().from(clients).where(eq(clients.sourceId, sourceId)).get(),
-    );
+    const found = db.select().from(clients).where(eq(clients.sourceId, sourceId)).get();
+    assertVisible(ctx, "clients", found);
+    const currencyProblem = statementCurrencyProblem(db, found, rawCurrency);
+    if (currencyProblem) throw new OpError(400, currencyProblem);
+    const opts = { start, end, currency: rawCurrency?.trim().toUpperCase() || null };
     if (json) {
-      const client = db.select().from(clients).where(eq(clients.sourceId, sourceId)).get();
+      const client = found;
       if (!client) throw new OpError(404, "Client not found");
       const currency = (
         client.currencyCode ||
         getBusinessProfile(db).currency ||
         "USD"
       ).toUpperCase();
-      // The client's currency, plus a statement for each other currency they were billed in.
-      const [main, ...otherCurrencies] = loadClientStatements(db, client.sourceId, currency, {
-        start,
-        end,
-      });
-      return { kind: "json", data: { ...main, otherCurrencies } };
+      // The client's currency, plus a statement for each other currency they were billed in; or
+      // only the currency the Currency filter chose (#968). `currencies` lists the choices.
+      const [main, ...otherCurrencies] = loadClientStatements(db, client.sourceId, currency, opts);
+      const currencies = loadStatementCurrencies(db, client.sourceId, currency);
+      return { kind: "json", data: { ...main, otherCurrencies, currencies } };
     }
     if (binary) {
       const logo = await loadDocumentLogo(db, storage);
       const pdf = await pdfWithFonts(() =>
-        generateClientStatementPdfBuffer(db, sourceId, { start, end }, { logo }),
+        generateClientStatementPdfBuffer(db, sourceId, opts, { logo }),
       );
       if (!pdf) throw new OpError(404, "Client not found");
       return { kind: "pdf", bytes: toBytes(pdf), filename: `Statement-${sourceId}.pdf` };
     }
-    const html = renderClientStatementHtml(db, sourceId, { start, end, print: Boolean(print) });
+    const html = renderClientStatementHtml(db, sourceId, { ...opts, print: Boolean(print) });
     if (!html) throw new OpError(404, "Client not found");
     return { kind: "html", html, csp: DOCUMENT_CSP };
   },

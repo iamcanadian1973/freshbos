@@ -2039,6 +2039,47 @@ export const MIGRATIONS: Migration[] = [
       db.exec(SECURITY_ADVISORY_INDEX_SQL);
     },
   },
+  {
+    id: 61,
+    name: "tax_payment_due_date",
+    // A tax payment's filing due date (#970), shown in the Tax Payments report. Optional; for
+    // information only, like the period it covers.
+    up(db) {
+      const cols = db.prepare("PRAGMA table_info(tax_payments)").all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === "due_date"))
+        db.exec("ALTER TABLE tax_payments ADD COLUMN due_date TEXT");
+    },
+  },
+  {
+    id: 62,
+    name: "tax_setup_parity",
+    // Vendor default sales taxes (bill_vendors.default_tax1 / default_tax2, pre-filled on new
+    // bills) and soft-archiving deleted taxes (taxes.visibility_state: 0 active, 1 deleted) so
+    // Sales Tax Summary and account mapping keep a deleted tax's registration number and rate (#998).
+    up(db) {
+      const addColumn = (table: string, column: string, definition: string) => {
+        const cols = db.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>;
+        if (!cols.some((c) => c.name === column))
+          db.exec(`ALTER TABLE "${table}" ADD COLUMN "${column}" ${definition}`);
+      };
+      addColumn("bill_vendors", "default_tax1", "TEXT");
+      addColumn("bill_vendors", "default_tax2", "TEXT");
+      addColumn("taxes", "visibility_state", "INTEGER DEFAULT 0");
+      db.exec("UPDATE taxes SET visibility_state = 0 WHERE visibility_state IS NULL");
+    },
+  },
+  {
+    id: 63,
+    name: "expense_is_personal",
+    // Personal expenses tracked on a mixed card or bank account (#1008): null/0 = business
+    // expense, 1 = personal (excluded from Profit & Loss and Dashboard Spending; optional filter
+    // on Expense Report). Also in ./schema.ts. Safe to re-run.
+    up(db) {
+      const cols = db.prepare(`PRAGMA table_info("expenses")`).all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === "is_personal"))
+        db.exec(`ALTER TABLE expenses ADD COLUMN is_personal INTEGER`);
+    },
+  },
 ];
 
 /** Migration 60's partial index (also in ./schema.ts). */

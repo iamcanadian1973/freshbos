@@ -604,6 +604,8 @@ export const expenses = sqliteTable(
     includeReceipt: integer("include_receipt", { mode: "boolean" }),
     isCogs: integer("is_cogs", { mode: "boolean" }),
     isDuplicate: integer("is_duplicate", { mode: "boolean" }),
+    /** Personal expense tracked on a mixed card or account (migration 63, #1008); null/0 = business. */
+    isPersonal: integer("is_personal", { mode: "boolean" }),
     updatedAt: text("updated_at"),
     visibilityState: integer("visibility_state"),
     rawJson: text("raw_json", { mode: "json" }).notNull(),
@@ -713,6 +715,8 @@ export const taxes = sqliteTable("taxes", {
   accountSourceId: text("account_source_id"),
   /** Tax paid on expenses is claimed back (true) or part of the cost (false); null follows the business setting. */
   recoverable: integer("recoverable", { mode: "boolean" }),
+  /** 0 = active, 1 = deleted/archived (kept for historical reports and account mapping, migration 62). */
+  visibilityState: integer("visibility_state").default(0),
 });
 
 export const projects = sqliteTable(
@@ -871,6 +875,9 @@ export const billVendors = sqliteTable("bill_vendors", {
   name: text("name"),
   email: text("email"),
   phone: text("phone"),
+  /** Default sales tax names pre-filled on new bill lines for this vendor (migration 62). */
+  defaultTax1: text("default_tax1"),
+  defaultTax2: text("default_tax2"),
   visibilityState: integer("visibility_state"),
   rawJson: text("raw_json", { mode: "json" }).notNull(),
 });
@@ -1693,6 +1700,8 @@ export const taxPayments = sqliteTable(
     currencyCode: text("currency_code").notNull(),
     periodStart: text("period_start"),
     periodEnd: text("period_end"),
+    /** The filing due date (#970), for information. */
+    dueDate: text("due_date"),
     reference: text("reference"),
     notes: text("notes"),
     createdAt: text("created_at").notNull(),

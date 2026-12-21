@@ -4,7 +4,7 @@ import type { EmailProvider } from "../../shared/email-providers";
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
-import { clients, estimates, invoices, sentEmails } from "../../db/schema";
+import { clients, creditNotes, estimates, invoices, sentEmails } from "../../db/schema";
 import { storedEmailBody } from "../../shared/account-emails";
 import { APP_NAME } from "../../shared/app-info";
 import { savedChargePending } from "../payments/saved-cards";
@@ -55,6 +55,8 @@ export type SendEmailInput = {
   /** Client statements: the period to cover (YYYY-MM-DD). */
   periodStart?: string | null;
   periodEnd?: string | null;
+  /** Client statements: the one currency to attach (the Currency filter, #968). */
+  statementCurrency?: string | null;
   /**
    * Reply-To for this email. Without it: the email type's template (Settings → Email → Email
    * templates), else the Reply-To in Settings → Email.
@@ -456,6 +458,30 @@ export function businessEmailIsInstallOwned(db: DatabaseClient): boolean {
   return envKey !== null && cfg.apiKey === envKey;
 }
 
+/**
+ * Role that last saved this business's sending setup (`transportChangedByRole` in Settings → Email),
+ * or null when unknown (never saved, or saved before #953).
+ */
+export function emailTransportChangedByRole(db: DatabaseClient): string | null {
+  const settings = readSettings(db) as Record<string, unknown>;
+  const emails = isRecord(settings.emails) ? settings.emails : null;
+  const role = emails?.transportChangedByRole;
+  return typeof role === "string" && role.trim() ? role.trim().toLowerCase() : null;
+}
+
+/**
+ * True when the business sends through its own email settings (not the install's transport) and
+ * we don't have a record of an Owner saving them (saved before #953, or last changed by another
+ * role). Owners see a one-time notice in Settings → Email until they save to confirm it.
+ */
+export function emailTransportNeedsOwnerReview(db: DatabaseClient): boolean {
+  return (
+    isEmailConfigured(db) &&
+    !businessEmailIsInstallOwned(db) &&
+    emailTransportChangedByRole(db) !== "owner"
+  );
+}
+
 /** Builds the transport for a config. Returns null when the config is incomplete. */
 export function createEmailTransport(cfg: EmailTransportConfig): EmailTransport | null {
   if (!cfg.from) return null;
@@ -755,7 +781,7 @@ async function generatePdfAttachment(
   entityType: string,
   entitySourceId: string | null,
   clientSourceId: string | null,
-  period: { start?: string; end?: string } = {},
+  period: { start?: string; end?: string; currency?: string } = {},
 ): Promise<PdfAttachment | null> {
   const options = { logo: await loadDocumentLogo(db) };
   if (entityType === "invoice" && entitySourceId) {
@@ -1003,6 +1029,49 @@ export async function sendEmail(db: DatabaseClient, input: SendEmailInput) {
         resolvedBody = `${resolvedBody.replace(/\s+$/, "")}\n\n--\n${footer}`;
       }
     }
+  } else if (entityType === "credit_note" && entitySourceId && !finished) {
+    const credit = db
+      .select()
+      .from(creditNotes)
+      .where(eq(creditNotes.sourceId, entitySourceId))
+      .get();
+    if (credit && !clientSourceId) clientSourceId = credit.clientSourceId;
+    const client = clientSourceId
+      ? db.select().from(clients).where(eq(clients.sourceId, clientSourceId)).get()
+      : undefined;
+    if (!resolvedTo) resolvedTo = str(client?.email);
+    if (credit && (!resolvedSubject || !resolvedBody)) {
+      const profile = getBusinessProfile(db);
+      const currency = credit.currencyCode || profile.currency;
+      const docLocale = resolveDocumentLocale({
+        clientLanguage: client?.language,
+        clientCountry: client?.pCountry,
+        businessLocale: profile.locale,
+      });
+      const clientName =
+        client?.organization ||
+        [client?.firstName, client?.lastName].filter(Boolean).join(" ") ||
+        "";
+      const amountSource =
+        credit.remainingAmount != null && credit.remainingAmount !== ""
+          ? credit.remainingAmount
+          : credit.amount;
+      const amount =
+        amountSource != null && amountSource !== ""
+          ? formatMoney(amountSource, currency, docLocale.locale || profile.locale)
+          : undefined;
+      const builtIn = defaultDocumentEmail({
+        language: docLocale.language,
+        quotes: docLocale.quotes,
+        kind: "credit_note",
+        number: credit.creditNumber ?? credit.sourceId,
+        amount,
+        businessName,
+        recipientName: client?.firstName || clientName,
+      });
+      if (!resolvedSubject) resolvedSubject = builtIn.subject;
+      if (!resolvedBody) resolvedBody = builtIn.message;
+    }
   } else if (entityType === "client_statement" && clientSourceId) {
     // Statements: the merge fields of the statement template (Settings → Email → Email templates).
     const client = db.select().from(clients).where(eq(clients.sourceId, clientSourceId)).get();
@@ -1069,6 +1138,7 @@ export async function sendEmail(db: DatabaseClient, input: SendEmailInput) {
     ? await generatePdfAttachment(db, entityType, entitySourceId, clientSourceId, {
         start: str(input.periodStart) ?? undefined,
         end: str(input.periodEnd) ?? undefined,
+        currency: str(input.statementCurrency)?.toUpperCase() ?? undefined,
       })
     : null;
   // An explicitly requested PDF that can't be built must not be silently dropped.
