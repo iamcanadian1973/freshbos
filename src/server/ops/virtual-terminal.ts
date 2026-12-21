@@ -74,6 +74,7 @@ import type { StripeConfig } from "../stripe";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 import { perDatabase } from "../runtime/per-database";
+import { APP_NAME } from "../../shared/app-info";
 
 export const ChargeInfoInput = z.object({ sourceId: z.string().min(1).max(200) });
 export const ChargeInput = ChargeInfoInput.extend({
@@ -589,7 +590,7 @@ export async function chargeSavedMethod(
       await ctx.services.scheduleAlarm?.(Date.now() + SAVED_CHARGE_FIRST_CHECK_MS);
       throw new OpError(
         502,
-        "Stripe couldn't be reached, so it's not known yet whether the client was charged. Freshbos checks with Stripe again shortly; or check the payment in Stripe, then use Check with Stripe in Charge Card.",
+        `Stripe couldn't be reached, so it's not known yet whether the client was charged. ${APP_NAME} checks with Stripe again shortly; or check the payment in Stripe, then use Check with Stripe in Charge Card.`,
       );
     }
     const data = { card: label, amount: amountText };

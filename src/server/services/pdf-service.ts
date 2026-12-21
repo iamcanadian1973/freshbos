@@ -64,6 +64,7 @@ import type { ReportTable } from "../../shared/report-export";
 import type { InstallmentStatus } from "../../shared/payment-schedule";
 import { invoiceSchedule } from "../repositories/payment-schedule";
 import { splitInvoicePayments } from "../../shared/overpayment";
+import { APP_NAME } from "../../shared/app-info";
 
 /** Escape a value for HTML text and attribute contexts. Every interpolated value must go through this. */
 export function esc(value: unknown): string {
@@ -2319,7 +2320,7 @@ class PdfDocumentBuilder {
       '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:pdf="http://ns.adobe.com/pdf/1.3/" xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/">',
       `<dc:title><rdf:Alt><rdf:li xml:lang="x-default">${xmlEscape(title)}</rdf:li></rdf:Alt></dc:title>`,
       `<dc:language><rdf:Bag><rdf:li>${xmlEscape(lang)}</rdf:li></rdf:Bag></dc:language>`,
-      "<pdf:Producer>Freshbos</pdf:Producer>",
+      `<pdf:Producer>${xmlEscape(APP_NAME)}</pdf:Producer>`,
       "<pdfuaid:part>1</pdfuaid:part>",
       "</rdf:Description>",
       "</rdf:RDF>",
@@ -2333,7 +2334,7 @@ class PdfDocumentBuilder {
       `<< /Type /Metadata /Subtype /XML /Length ${xmpBytes.length} >>\nstream\n${xmpBytes}\nendstream`,
     );
     const metadataId = objects.length;
-    objects.push(`<< /Title ${pdfTextString(title)} /Producer (Freshbos) >>`);
+    objects.push(`<< /Title ${pdfTextString(title)} /Producer ${pdfTextString(APP_NAME)} >>`);
     const infoId = objects.length;
 
     objects[0] = `<< /Type /Catalog /Pages 2 0 R /Lang ${pdfTextString(lang)} /MarkInfo << /Marked true >> /StructTreeRoot ${structRootId} 0 R /ViewerPreferences << /DisplayDocTitle true >> /Metadata ${metadataId} 0 R >>`;

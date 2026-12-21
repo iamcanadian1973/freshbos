@@ -14,6 +14,7 @@ import type { ImportContext, ImportIdentity, JsonRecord } from "./context";
 import type { SqliteDatabase } from "../db/d1-adapter";
 import { countryToCode } from "../shared/countries";
 import { lockedPostingsFingerprint } from "../server/repositories/reports";
+import { APP_NAME } from "../shared/app-info";
 
 /**
  * - merge (default): add records that are new in FreshBooks; previously imported records are left
@@ -399,17 +400,17 @@ export function importDeletedRecords(
   if (endpointId === "invoices")
     usedBy.push({
       check: localChild("payments", "payments", "invoice_source_id"),
-      why: "a payment recorded in Freshbos",
+      why: `a payment recorded in ${APP_NAME}`,
     });
   if (endpointId === "creditNotes")
     usedBy.push({
       check: localChild("payments", "payments", "credit_note_source_id"),
-      why: "a credit applied in Freshbos",
+      why: `a credit applied in ${APP_NAME}`,
     });
   if (endpointId === "bills")
     usedBy.push({
       check: localChild("bill_payments", "billPayments", "bill_source_id"),
-      why: "a bill payment recorded in Freshbos",
+      why: `a bill payment recorded in ${APP_NAME}`,
     });
   const matchType = BANK_MATCH_TYPE[endpointId];
   if (matchType)
@@ -420,7 +421,7 @@ export function importDeletedRecords(
                 OR EXISTS (SELECT 1 FROM bank_transaction_match_records
                             WHERE match_type = '${matchType}' AND match_source_id = c.id)`,
       ),
-      why: "a bank transaction matched in Freshbos",
+      why: `a bank transaction matched in ${APP_NAME}`,
     });
 
   const lockDate = importLockDate(sqlite);

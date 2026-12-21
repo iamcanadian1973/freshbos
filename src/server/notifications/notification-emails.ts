@@ -2011,7 +2011,7 @@ function autoBillFailureMessages(
               ? [
                   `The automatic ${bank ? "debit" : "charge"} for invoice ${number} (${money}) is being confirmed with Stripe. Stripe didn't answer, so it's not known yet whether ${bank ? "the account was debited" : "the card was charged"}; it may well have gone through.`,
                   "",
-                  "Freshbos checks with Stripe again shortly and records the payment if it went through. Until then the invoice's pay link is off and it isn't charged again. You can also check the payment in Stripe, then use Check with Stripe in Charge Card on the invoice.",
+                  `${APP_NAME} checks with Stripe again shortly and records the payment if it went through. Until then the invoice's pay link is off and it isn't charged again. You can also check the payment in Stripe, then use Check with Stripe in Charge Card on the invoice.`,
                   ...(link ? ["", `View the invoice: ${link}`] : []),
                 ]
               : [

@@ -32,6 +32,7 @@ import {
   SCHEDULE_MS,
 } from "./store";
 import type { OffsiteConfig } from "./store";
+import { APP_NAME } from "../../shared/app-info";
 
 /** File copying stops after this long and carries on at the next alarm. */
 export const RUN_BUDGET_MS = 5 * 60 * 1000;
@@ -360,7 +361,7 @@ export async function testOffsiteConnection(
   try {
     const client = s3ClientFor(config, fetchImpl, resolve);
     const key = `${config.pathPrefix}.freshbos-connection-test`;
-    await client.putObject(key, new TextEncoder().encode("Freshbos connection test\n"));
+    await client.putObject(key, new TextEncoder().encode(`${APP_NAME} connection test\n`));
     await client.listObjects(config.pathPrefix, { maxKeys: 1 });
     await client.deleteObject(key);
     return null;

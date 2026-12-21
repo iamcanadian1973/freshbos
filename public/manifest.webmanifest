@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Freshbos",
-  "short_name": "Freshbos",
+  "name": "FusionBooks",
+  "short_name": "FusionBooks",
   "description": "Invoicing, expenses and time tracking for your business.",
   "start_url": "/",
   "scope": "/",

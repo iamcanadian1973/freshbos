@@ -22,6 +22,7 @@ import {
   refundOutcomeUnknown,
   rememberRefundRequest,
 } from "../lib/refund-request";
+import { APP_NAME } from "../../shared/app-info";
 
 type RefundInfo = {
   currencyCode: string;
@@ -228,7 +229,7 @@ export function RefundPaymentModal({
       if (refundOutcomeUnknown(err)) {
         // Keep the id: sending this refund again returns the first one if it was made.
         toast(
-          `Freshbos couldn't confirm the refund with ${gateway}. Check the refunds below before trying again: trying again here won't refund twice.`,
+          `${APP_NAME} couldn't confirm the refund with ${gateway}. Check the refunds below before trying again: trying again here won't refund twice.`,
           "error",
         );
         setInfo(null);

@@ -5,6 +5,7 @@ import { CreditCard, Landmark, RotateCw, Send } from "lucide-react";
 import { useToast } from "../components/toast";
 import { apiGet, apiSend, errorMessage } from "../lib/api";
 import { useCanRequest } from "../lib/can";
+import { APP_NAME } from "../../shared/app-info";
 
 type SavedCardResponse = {
   data: {
@@ -354,7 +355,7 @@ export function PayPalHoldBar({ invoiceSourceId }: { invoiceSourceId: string }) 
       <span>
         {state.paypalConfigured
           ? "A PayPal payment for this invoice is being confirmed with PayPal. It can't be paid or charged another way until then."
-          : "A PayPal payment for this invoice couldn't be confirmed, and PayPal is no longer set up in Settings → Payments, so Freshbos can't ask PayPal about it."}
+          : `A PayPal payment for this invoice couldn't be confirmed, and PayPal is no longer set up in Settings → Payments, so ${APP_NAME} can't ask PayPal about it.`}
       </span>
       {can("POST", path) ? (
         <button type="button" className="btn sm" onClick={release} disabled={releasing}>

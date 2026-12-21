@@ -12,6 +12,7 @@ import { apiGet, apiSend, errorMessage } from "../lib/api";
 import { Loading } from "../components/ui";
 import { Toggle } from "../components/inputs";
 import { useToast } from "../components/toast";
+import { APP_NAME } from "../../shared/app-info";
 
 type NotificationSettingsData = {
   enabled?: boolean;
@@ -270,7 +271,7 @@ export function NotificationSettings({ emailConfigured }: { emailConfigured: boo
         )}
         {row(
           "clientRefund",
-          "Email clients when an online payment is refunded (from Freshbos or in Stripe)",
+          `Email clients when an online payment is refunded (from ${APP_NAME} or in Stripe)`,
         )}
       </section>
     </div>

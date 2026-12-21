@@ -24,6 +24,7 @@ vi.mock("@sentry/react", async (importOriginal) => {
 
 import * as Sentry from "@sentry/react";
 import { initBrowserSentry, sendClientTestError } from "./sentry-browser";
+import { APP_NAME } from "../../shared/app-info";
 
 afterEach(async () => {
   await Sentry.close();
@@ -41,7 +42,7 @@ describe("browser Sentry", () => {
     Sentry.setUser({ id: "user_1", email: "jane@example.com", ip_address: "203.0.113.9" });
     await sendClientTestError();
 
-    const envelope = envelopes.find((body) => body.includes("Freshbos test error"));
+    const envelope = envelopes.find((body) => body.includes(`${APP_NAME} test error`));
     expect(envelope).toBeDefined();
     const [, itemHeader, item] = envelope!.split("\n");
     expect(JSON.parse(itemHeader!)).toMatchObject({ type: "event" });

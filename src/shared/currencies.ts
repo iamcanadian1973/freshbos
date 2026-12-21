@@ -10,6 +10,8 @@
  * (ISO 4217 list one). A few recently withdrawn codes stay, so older books in them still validate.
  */
 
+import { APP_NAME } from "./app-info";
+
 /** Currencies with no minor unit: amounts are whole units (ISO 4217 exponent 0). */
 const ZERO_DECIMAL = [
   "BIF",
@@ -163,7 +165,7 @@ export function currencyMinorUnits(code: string): number | null {
 
 /** The API's message for a currency code it doesn't know. */
 export function unknownCurrencyMessage(code: string): string {
-  return `${code} isn't a currency code Freshbos knows. Use an ISO 4217 code, such as USD or EUR.`;
+  return `${code} isn't a currency code ${APP_NAME} knows. Use an ISO 4217 code, such as USD or EUR.`;
 }
 
 /**

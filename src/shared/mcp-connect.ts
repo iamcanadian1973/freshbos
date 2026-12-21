@@ -11,6 +11,8 @@
  * - VS Code: https://code.visualstudio.com/docs/agents/reference/mcp-configuration
  */
 
+import { APP_NAME } from "./app-info";
+
 export type McpClientGuide = {
   id: string;
   label: string;
@@ -35,7 +37,7 @@ export function mcpClientGuides(
       oauth: true,
       steps: [
         "On claude.ai, open **Customize → Connectors**, then choose **Add → Add custom connector**. (Team and Enterprise owners add it under **Organization settings → Connectors**.)",
-        "Name it Freshbos and paste the MCP URL. Click **Add**, then **Connect**.",
+        `Name it ${APP_NAME} and paste the MCP URL. Click **Add**, then **Connect**.`,
         "Sign in here and click **Allow**. Tick **Read-only** if Claude should only look things up.",
         "The connector then works in Claude Desktop and the mobile apps too.",
       ],
@@ -59,7 +61,7 @@ export function mcpClientGuides(
       oauth: true,
       steps: [
         "On chatgpt.com, open **Plugins**, select **+**, then **Add custom MCP server**. On Business and Enterprise plans an admin may need to allow this first.",
-        "Name it Freshbos, paste the MCP URL under **Connection** and choose **OAuth** for authentication.",
+        `Name it ${APP_NAME}, paste the MCP URL under **Connection** and choose **OAuth** for authentication.`,
         "Accept the warning, select **Create as a plugin**, then install it and sign in here.",
       ],
     },

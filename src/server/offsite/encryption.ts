@@ -17,6 +17,8 @@
  * one (possibly empty) last chunk.
  */
 
+import { APP_NAME } from "../../shared/app-info";
+
 const MAGIC = new TextEncoder().encode("FBOSENC1");
 export const HEADER_BYTES = MAGIC.length + 4 + 16 + 8 + 4;
 /** Plaintext bytes per chunk. */
@@ -206,10 +208,12 @@ export async function* decryptChunks(
     return buffer.byteLength >= need;
   };
   if (!(await fill(HEADER_BYTES)))
-    throw new BackupDecryptError("This isn't an encrypted Freshbos backup file (it's too short).");
+    throw new BackupDecryptError(
+      `This isn't an encrypted ${APP_NAME} backup file (it's too short).`,
+    );
   header = buffer.slice(0, HEADER_BYTES);
   if (!MAGIC.every((b, i) => header![i] === b))
-    throw new BackupDecryptError("This isn't an encrypted Freshbos backup file.");
+    throw new BackupDecryptError(`This isn't an encrypted ${APP_NAME} backup file.`);
   const iterations = readU32(header, MAGIC.length);
   const salt = header.slice(MAGIC.length + 4, MAGIC.length + 20);
   prefix = header.slice(MAGIC.length + 20, MAGIC.length + 28);

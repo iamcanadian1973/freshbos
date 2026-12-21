@@ -43,6 +43,7 @@ import { loadReportBusinessInfo } from "../repositories/business-info";
 import { inTransaction } from "../repositories/resources";
 import { chargeSavedCardPatiently, detachStripePaymentMethod, isBankMethodType } from "../stripe";
 import type { SavedCardDetails, StripeConfig } from "../stripe";
+import { APP_NAME } from "../../shared/app-info";
 
 type RecordEvent = (type: string, source: string, payload: Record<string, unknown>) => void;
 export type SavedCardRow = typeof clientPaymentMethods.$inferSelect;
@@ -774,7 +775,7 @@ export async function autoBillInvoice(
     // Still no answer: the charge may have gone through. Keep the pay link off and let the owner check
     // Stripe; payment_intent.succeeded or payment_failed settles it when it arrives. Never retried
     // automatically, so it can't be charged twice.
-    const message = `Stripe didn't answer, so it's not known yet whether ${method === "bank" ? "the account was debited" : "the card was charged"}. Freshbos is confirming it with Stripe; the invoice's pay link is off until then.`;
+    const message = `Stripe didn't answer, so it's not known yet whether ${method === "bank" ? "the account was debited" : "the card was charged"}. ${APP_NAME} is confirming it with Stripe; the invoice's pay link is off until then.`;
     setAutoBillState(db, invoiceSourceId, {
       status: "pending",
       stripeHasIt: result.stripeHasIt === true,

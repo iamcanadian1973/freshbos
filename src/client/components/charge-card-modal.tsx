@@ -22,6 +22,7 @@ import {
 import { Field, Modal } from "./form-bits";
 import { MoneyInput } from "./inputs";
 import { useToast } from "./toast";
+import { APP_NAME } from "../../shared/app-info";
 
 type ChargeInfo = {
   available: boolean;
@@ -706,7 +707,7 @@ export function ChargeCardModal({
             <>
               <p className="muted" style={{ margin: "8px 0 0" }}>
                 Enter the card your client gave you. It goes straight to Stripe in Stripe's secure
-                field; Freshbos never sees the card number.
+                field; {APP_NAME} never sees the card number.
               </p>
               <div ref={mountRef} style={{ margin: "12px 0", minHeight: 120 }} />
             </>

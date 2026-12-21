@@ -9,6 +9,7 @@ import {
   HEADER_BYTES,
   newBackupKey,
 } from "./encryption";
+import { APP_NAME } from "../../shared/app-info";
 
 const PASS = "correct horse battery staple";
 
@@ -91,7 +92,7 @@ describe("backup encryption", () => {
     flipped[flipped.byteLength - 20] ^= 1;
     await expect(decryptBytes(PASS, flipped)).rejects.toThrow(BackupDecryptError);
     await expect(decryptBytes(PASS, new TextEncoder().encode("-- plain SQL"))).rejects.toThrow(
-      /isn't an encrypted Freshbos backup/,
+      `isn't an encrypted ${APP_NAME} backup`,
     );
     // Extra data after the last chunk.
     const extra = new Uint8Array(file.byteLength + 30);

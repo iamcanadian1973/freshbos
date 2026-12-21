@@ -688,7 +688,7 @@ const NOT_IMPORTED_LABEL = {
   conflict: "Kept your record",
   locked: "Lock date",
   failed: "Could not be saved",
-  in_use: "Used in Freshbos",
+  in_use: `Used in ${APP_NAME}`,
 } as const;
 
 /**
