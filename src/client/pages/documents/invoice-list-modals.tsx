@@ -77,7 +77,11 @@ export function ExportInvoicesModal({
           {range.from} – {range.to}
         </p>
       )}
-      {invalid && <p className="error">The start date must be on or before the end date.</p>}
+      {invalid && (
+        <p className="field-error" role="alert">
+          The start date must be on or before the end date.
+        </p>
+      )}
       <Field label="Currency">
         <Select
           value={currency}
@@ -279,6 +283,7 @@ export function BulkAddPaymentsModal({
                   </td>
                   <td>
                     <Select
+                      ariaLabel={`Payment method, ${r.label}`}
                       value={row.type}
                       options={PAYMENT_METHODS}
                       onChange={(v) => setRow(r.sourceId, "type", v)}
@@ -308,7 +313,7 @@ export function BulkAddPaymentsModal({
       </div>
       <PaymentNotificationCheckbox checked={notify} onChange={setNotify} />
       {error ? (
-        <p className="error" role="alert">
+        <p className="field-error" role="alert">
           {error}
         </p>
       ) : null}

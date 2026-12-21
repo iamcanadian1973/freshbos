@@ -185,6 +185,7 @@ import { Route as ApiPublicLogoRouteImport } from "./routes/api/public/logo"
 import { Route as ApiReportsTypeRouteImport } from "./routes/api/reports/$type"
 import { Route as ApiResourcesResourceRouteImport } from "./routes/api/resources/$resource"
 import { Route as ApiSettingsSectionRouteImport } from "./routes/api/settings/$section"
+import { Route as ApiSettingsOidcRouteImport } from "./routes/api/settings/oidc"
 import { Route as ApiSetupStatusRouteImport } from "./routes/api/setup/status"
 import { Route as ApiSystemErrorTrackingTestRouteImport } from "./routes/api/system/error-tracking-test"
 import { Route as ApiSystemRunAlarmRouteImport } from "./routes/api/system/run-alarm"
@@ -222,6 +223,10 @@ import { Route as ApiAppsExpenseCategorizerRunRouteImport } from "./routes/api/a
 import { Route as ApiAppsExpenseCategorizerStatsRouteImport } from "./routes/api/apps/expense-categorizer/stats"
 import { Route as ApiAppsExpenseCategorizerTestRouteImport } from "./routes/api/apps/expense-categorizer/test"
 import { Route as ApiAuthConnectedAppsGrantIdRouteImport } from "./routes/api/auth/connected-apps/$grantId"
+import { Route as ApiAuthOidcCallbackRouteImport } from "./routes/api/auth/oidc/callback"
+import { Route as ApiAuthOidcLinkRouteImport } from "./routes/api/auth/oidc/link"
+import { Route as ApiAuthOidcStartRouteImport } from "./routes/api/auth/oidc/start"
+import { Route as ApiAuthOidcStatusRouteImport } from "./routes/api/auth/oidc/status"
 import { Route as ApiAuthPushSubscriptionIdRouteImport } from "./routes/api/auth/push/$subscriptionId"
 import { Route as ApiAuthPushTestRouteImport } from "./routes/api/auth/push/test"
 import { Route as ApiAuthTokensTokenIdRouteImport } from "./routes/api/auth/tokens/$tokenId"
@@ -234,7 +239,6 @@ import { Route as ApiBackupsOffsiteTestRouteImport } from "./routes/api/backups/
 import { Route as ApiBackupsRestorePointsRestoreRouteImport } from "./routes/api/backups/restore-points/restore"
 import { Route as ApiBankingConnectionsSourceIdRouteImport } from "./routes/api/banking/connections/$sourceId"
 import { Route as ApiBankingPlaidExchangeRouteImport } from "./routes/api/banking/plaid/exchange"
-import { Route as ApiBankingPlaidExchangeTokenRouteImport } from "./routes/api/banking/plaid/exchange-token"
 import { Route as ApiBankingPlaidLinkTokenRouteImport } from "./routes/api/banking/plaid/link-token"
 import { Route as ApiBankingPlaidSandboxConnectRouteImport } from "./routes/api/banking/plaid/sandbox-connect"
 import { Route as ApiBankingReconciliationsSourceIdRouteImport } from "./routes/api/banking/reconciliations/$sourceId"
@@ -296,6 +300,7 @@ import { Route as ApiPublicEstimatesTokenRouteImport } from "./routes/api/public
 import { Route as ApiPublicInvoicesTokenRouteImport } from "./routes/api/public/invoices/$token"
 import { Route as ApiReportsTypeSendRouteImport } from "./routes/api/reports/$type/send"
 import { Route as ApiResourcesResourceSourceIdRouteImport } from "./routes/api/resources/$resource/$sourceId"
+import { Route as ApiSettingsOidcTestRouteImport } from "./routes/api/settings/oidc/test"
 import { Route as ApiSettingsPaymentOptionsFeeExpensesPreviewRouteImport } from "./routes/api/settings/payment-options/fee-expenses-preview"
 import { Route as ApiSettingsStripeSavedCardsApplyRouteImport } from "./routes/api/settings/stripe-saved-cards/apply"
 import { Route as ApiSettingsStripeSavedCardsPreviewRouteImport } from "./routes/api/settings/stripe-saved-cards/preview"
@@ -1266,6 +1271,11 @@ const ApiSettingsSectionRoute = ApiSettingsSectionRouteImport.update({
   path: "/$section",
   getParentRoute: () => ApiSettingsRoute,
 } as any)
+const ApiSettingsOidcRoute = ApiSettingsOidcRouteImport.update({
+  id: "/oidc",
+  path: "/oidc",
+  getParentRoute: () => ApiSettingsRoute,
+} as any)
 const ApiSetupStatusRoute = ApiSetupStatusRouteImport.update({
   id: "/status",
   path: "/status",
@@ -1477,6 +1487,26 @@ const ApiAuthConnectedAppsGrantIdRoute =
     path: "/$grantId",
     getParentRoute: () => ApiAuthConnectedAppsRoute,
   } as any)
+const ApiAuthOidcCallbackRoute = ApiAuthOidcCallbackRouteImport.update({
+  id: "/api/auth/oidc/callback",
+  path: "/api/auth/oidc/callback",
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAuthOidcLinkRoute = ApiAuthOidcLinkRouteImport.update({
+  id: "/api/auth/oidc/link",
+  path: "/api/auth/oidc/link",
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAuthOidcStartRoute = ApiAuthOidcStartRouteImport.update({
+  id: "/api/auth/oidc/start",
+  path: "/api/auth/oidc/start",
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAuthOidcStatusRoute = ApiAuthOidcStatusRouteImport.update({
+  id: "/api/auth/oidc/status",
+  path: "/api/auth/oidc/status",
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAuthPushSubscriptionIdRoute =
   ApiAuthPushSubscriptionIdRouteImport.update({
     id: "/$subscriptionId",
@@ -1541,12 +1571,6 @@ const ApiBankingPlaidExchangeRoute = ApiBankingPlaidExchangeRouteImport.update({
   path: "/api/banking/plaid/exchange",
   getParentRoute: () => rootRouteImport,
 } as any)
-const ApiBankingPlaidExchangeTokenRoute =
-  ApiBankingPlaidExchangeTokenRouteImport.update({
-    id: "/api/banking/plaid/exchange-token",
-    path: "/api/banking/plaid/exchange-token",
-    getParentRoute: () => rootRouteImport,
-  } as any)
 const ApiBankingPlaidLinkTokenRoute =
   ApiBankingPlaidLinkTokenRouteImport.update({
     id: "/api/banking/plaid/link-token",
@@ -1899,6 +1923,11 @@ const ApiResourcesResourceSourceIdRoute =
     path: "/$sourceId",
     getParentRoute: () => ApiResourcesResourceRoute,
   } as any)
+const ApiSettingsOidcTestRoute = ApiSettingsOidcTestRouteImport.update({
+  id: "/test",
+  path: "/test",
+  getParentRoute: () => ApiSettingsOidcRoute,
+} as any)
 const ApiSettingsPaymentOptionsFeeExpensesPreviewRoute =
   ApiSettingsPaymentOptionsFeeExpensesPreviewRouteImport.update({
     id: "/payment-options/fee-expenses-preview",
@@ -2525,6 +2554,7 @@ export interface FileRoutesByFullPath {
   "/api/reports/$type": typeof ApiReportsTypeRouteWithChildren
   "/api/resources/$resource": typeof ApiResourcesResourceRouteWithChildren
   "/api/settings/$section": typeof ApiSettingsSectionRoute
+  "/api/settings/oidc": typeof ApiSettingsOidcRouteWithChildren
   "/api/setup/status": typeof ApiSetupStatusRoute
   "/api/system/error-tracking-test": typeof ApiSystemErrorTrackingTestRoute
   "/api/system/run-alarm": typeof ApiSystemRunAlarmRoute
@@ -2562,6 +2592,10 @@ export interface FileRoutesByFullPath {
   "/api/apps/expense-categorizer/stats": typeof ApiAppsExpenseCategorizerStatsRoute
   "/api/apps/expense-categorizer/test": typeof ApiAppsExpenseCategorizerTestRoute
   "/api/auth/connected-apps/$grantId": typeof ApiAuthConnectedAppsGrantIdRoute
+  "/api/auth/oidc/callback": typeof ApiAuthOidcCallbackRoute
+  "/api/auth/oidc/link": typeof ApiAuthOidcLinkRoute
+  "/api/auth/oidc/start": typeof ApiAuthOidcStartRoute
+  "/api/auth/oidc/status": typeof ApiAuthOidcStatusRoute
   "/api/auth/push/$subscriptionId": typeof ApiAuthPushSubscriptionIdRoute
   "/api/auth/push/test": typeof ApiAuthPushTestRoute
   "/api/auth/tokens/$tokenId": typeof ApiAuthTokensTokenIdRoute
@@ -2574,7 +2608,6 @@ export interface FileRoutesByFullPath {
   "/api/backups/restore-points/restore": typeof ApiBackupsRestorePointsRestoreRoute
   "/api/banking/connections/$sourceId": typeof ApiBankingConnectionsSourceIdRouteWithChildren
   "/api/banking/plaid/exchange": typeof ApiBankingPlaidExchangeRoute
-  "/api/banking/plaid/exchange-token": typeof ApiBankingPlaidExchangeTokenRoute
   "/api/banking/plaid/link-token": typeof ApiBankingPlaidLinkTokenRoute
   "/api/banking/plaid/sandbox-connect": typeof ApiBankingPlaidSandboxConnectRoute
   "/api/banking/reconciliations/$sourceId": typeof ApiBankingReconciliationsSourceIdRouteWithChildren
@@ -2636,6 +2669,7 @@ export interface FileRoutesByFullPath {
   "/api/public/invoices/$token": typeof ApiPublicInvoicesTokenRouteWithChildren
   "/api/reports/$type/send": typeof ApiReportsTypeSendRoute
   "/api/resources/$resource/$sourceId": typeof ApiResourcesResourceSourceIdRouteWithChildren
+  "/api/settings/oidc/test": typeof ApiSettingsOidcTestRoute
   "/api/settings/payment-options/fee-expenses-preview": typeof ApiSettingsPaymentOptionsFeeExpensesPreviewRoute
   "/api/settings/stripe-saved-cards/apply": typeof ApiSettingsStripeSavedCardsApplyRoute
   "/api/settings/stripe-saved-cards/preview": typeof ApiSettingsStripeSavedCardsPreviewRoute
@@ -2889,6 +2923,7 @@ export interface FileRoutesByTo {
   "/api/reports/$type": typeof ApiReportsTypeRouteWithChildren
   "/api/resources/$resource": typeof ApiResourcesResourceRouteWithChildren
   "/api/settings/$section": typeof ApiSettingsSectionRoute
+  "/api/settings/oidc": typeof ApiSettingsOidcRouteWithChildren
   "/api/setup/status": typeof ApiSetupStatusRoute
   "/api/system/error-tracking-test": typeof ApiSystemErrorTrackingTestRoute
   "/api/system/run-alarm": typeof ApiSystemRunAlarmRoute
@@ -2926,6 +2961,10 @@ export interface FileRoutesByTo {
   "/api/apps/expense-categorizer/stats": typeof ApiAppsExpenseCategorizerStatsRoute
   "/api/apps/expense-categorizer/test": typeof ApiAppsExpenseCategorizerTestRoute
   "/api/auth/connected-apps/$grantId": typeof ApiAuthConnectedAppsGrantIdRoute
+  "/api/auth/oidc/callback": typeof ApiAuthOidcCallbackRoute
+  "/api/auth/oidc/link": typeof ApiAuthOidcLinkRoute
+  "/api/auth/oidc/start": typeof ApiAuthOidcStartRoute
+  "/api/auth/oidc/status": typeof ApiAuthOidcStatusRoute
   "/api/auth/push/$subscriptionId": typeof ApiAuthPushSubscriptionIdRoute
   "/api/auth/push/test": typeof ApiAuthPushTestRoute
   "/api/auth/tokens/$tokenId": typeof ApiAuthTokensTokenIdRoute
@@ -2938,7 +2977,6 @@ export interface FileRoutesByTo {
   "/api/backups/restore-points/restore": typeof ApiBackupsRestorePointsRestoreRoute
   "/api/banking/connections/$sourceId": typeof ApiBankingConnectionsSourceIdRouteWithChildren
   "/api/banking/plaid/exchange": typeof ApiBankingPlaidExchangeRoute
-  "/api/banking/plaid/exchange-token": typeof ApiBankingPlaidExchangeTokenRoute
   "/api/banking/plaid/link-token": typeof ApiBankingPlaidLinkTokenRoute
   "/api/banking/plaid/sandbox-connect": typeof ApiBankingPlaidSandboxConnectRoute
   "/api/banking/reconciliations/$sourceId": typeof ApiBankingReconciliationsSourceIdRouteWithChildren
@@ -3000,6 +3038,7 @@ export interface FileRoutesByTo {
   "/api/public/invoices/$token": typeof ApiPublicInvoicesTokenRouteWithChildren
   "/api/reports/$type/send": typeof ApiReportsTypeSendRoute
   "/api/resources/$resource/$sourceId": typeof ApiResourcesResourceSourceIdRouteWithChildren
+  "/api/settings/oidc/test": typeof ApiSettingsOidcTestRoute
   "/api/settings/payment-options/fee-expenses-preview": typeof ApiSettingsPaymentOptionsFeeExpensesPreviewRoute
   "/api/settings/stripe-saved-cards/apply": typeof ApiSettingsStripeSavedCardsApplyRoute
   "/api/settings/stripe-saved-cards/preview": typeof ApiSettingsStripeSavedCardsPreviewRoute
@@ -3254,6 +3293,7 @@ export interface FileRoutesById {
   "/api/reports/$type": typeof ApiReportsTypeRouteWithChildren
   "/api/resources/$resource": typeof ApiResourcesResourceRouteWithChildren
   "/api/settings/$section": typeof ApiSettingsSectionRoute
+  "/api/settings/oidc": typeof ApiSettingsOidcRouteWithChildren
   "/api/setup/status": typeof ApiSetupStatusRoute
   "/api/system/error-tracking-test": typeof ApiSystemErrorTrackingTestRoute
   "/api/system/run-alarm": typeof ApiSystemRunAlarmRoute
@@ -3291,6 +3331,10 @@ export interface FileRoutesById {
   "/api/apps/expense-categorizer/stats": typeof ApiAppsExpenseCategorizerStatsRoute
   "/api/apps/expense-categorizer/test": typeof ApiAppsExpenseCategorizerTestRoute
   "/api/auth/connected-apps/$grantId": typeof ApiAuthConnectedAppsGrantIdRoute
+  "/api/auth/oidc/callback": typeof ApiAuthOidcCallbackRoute
+  "/api/auth/oidc/link": typeof ApiAuthOidcLinkRoute
+  "/api/auth/oidc/start": typeof ApiAuthOidcStartRoute
+  "/api/auth/oidc/status": typeof ApiAuthOidcStatusRoute
   "/api/auth/push/$subscriptionId": typeof ApiAuthPushSubscriptionIdRoute
   "/api/auth/push/test": typeof ApiAuthPushTestRoute
   "/api/auth/tokens/$tokenId": typeof ApiAuthTokensTokenIdRoute
@@ -3303,7 +3347,6 @@ export interface FileRoutesById {
   "/api/backups/restore-points/restore": typeof ApiBackupsRestorePointsRestoreRoute
   "/api/banking/connections/$sourceId": typeof ApiBankingConnectionsSourceIdRouteWithChildren
   "/api/banking/plaid/exchange": typeof ApiBankingPlaidExchangeRoute
-  "/api/banking/plaid/exchange-token": typeof ApiBankingPlaidExchangeTokenRoute
   "/api/banking/plaid/link-token": typeof ApiBankingPlaidLinkTokenRoute
   "/api/banking/plaid/sandbox-connect": typeof ApiBankingPlaidSandboxConnectRoute
   "/api/banking/reconciliations/$sourceId": typeof ApiBankingReconciliationsSourceIdRouteWithChildren
@@ -3365,6 +3408,7 @@ export interface FileRoutesById {
   "/api/public/invoices/$token": typeof ApiPublicInvoicesTokenRouteWithChildren
   "/api/reports/$type/send": typeof ApiReportsTypeSendRoute
   "/api/resources/$resource/$sourceId": typeof ApiResourcesResourceSourceIdRouteWithChildren
+  "/api/settings/oidc/test": typeof ApiSettingsOidcTestRoute
   "/api/settings/payment-options/fee-expenses-preview": typeof ApiSettingsPaymentOptionsFeeExpensesPreviewRoute
   "/api/settings/stripe-saved-cards/apply": typeof ApiSettingsStripeSavedCardsApplyRoute
   "/api/settings/stripe-saved-cards/preview": typeof ApiSettingsStripeSavedCardsPreviewRoute
@@ -3620,6 +3664,7 @@ export interface FileRouteTypes {
     | "/api/reports/$type"
     | "/api/resources/$resource"
     | "/api/settings/$section"
+    | "/api/settings/oidc"
     | "/api/setup/status"
     | "/api/system/error-tracking-test"
     | "/api/system/run-alarm"
@@ -3657,6 +3702,10 @@ export interface FileRouteTypes {
     | "/api/apps/expense-categorizer/stats"
     | "/api/apps/expense-categorizer/test"
     | "/api/auth/connected-apps/$grantId"
+    | "/api/auth/oidc/callback"
+    | "/api/auth/oidc/link"
+    | "/api/auth/oidc/start"
+    | "/api/auth/oidc/status"
     | "/api/auth/push/$subscriptionId"
     | "/api/auth/push/test"
     | "/api/auth/tokens/$tokenId"
@@ -3669,7 +3718,6 @@ export interface FileRouteTypes {
     | "/api/backups/restore-points/restore"
     | "/api/banking/connections/$sourceId"
     | "/api/banking/plaid/exchange"
-    | "/api/banking/plaid/exchange-token"
     | "/api/banking/plaid/link-token"
     | "/api/banking/plaid/sandbox-connect"
     | "/api/banking/reconciliations/$sourceId"
@@ -3731,6 +3779,7 @@ export interface FileRouteTypes {
     | "/api/public/invoices/$token"
     | "/api/reports/$type/send"
     | "/api/resources/$resource/$sourceId"
+    | "/api/settings/oidc/test"
     | "/api/settings/payment-options/fee-expenses-preview"
     | "/api/settings/stripe-saved-cards/apply"
     | "/api/settings/stripe-saved-cards/preview"
@@ -3984,6 +4033,7 @@ export interface FileRouteTypes {
     | "/api/reports/$type"
     | "/api/resources/$resource"
     | "/api/settings/$section"
+    | "/api/settings/oidc"
     | "/api/setup/status"
     | "/api/system/error-tracking-test"
     | "/api/system/run-alarm"
@@ -4021,6 +4071,10 @@ export interface FileRouteTypes {
     | "/api/apps/expense-categorizer/stats"
     | "/api/apps/expense-categorizer/test"
     | "/api/auth/connected-apps/$grantId"
+    | "/api/auth/oidc/callback"
+    | "/api/auth/oidc/link"
+    | "/api/auth/oidc/start"
+    | "/api/auth/oidc/status"
     | "/api/auth/push/$subscriptionId"
     | "/api/auth/push/test"
     | "/api/auth/tokens/$tokenId"
@@ -4033,7 +4087,6 @@ export interface FileRouteTypes {
     | "/api/backups/restore-points/restore"
     | "/api/banking/connections/$sourceId"
     | "/api/banking/plaid/exchange"
-    | "/api/banking/plaid/exchange-token"
     | "/api/banking/plaid/link-token"
     | "/api/banking/plaid/sandbox-connect"
     | "/api/banking/reconciliations/$sourceId"
@@ -4095,6 +4148,7 @@ export interface FileRouteTypes {
     | "/api/public/invoices/$token"
     | "/api/reports/$type/send"
     | "/api/resources/$resource/$sourceId"
+    | "/api/settings/oidc/test"
     | "/api/settings/payment-options/fee-expenses-preview"
     | "/api/settings/stripe-saved-cards/apply"
     | "/api/settings/stripe-saved-cards/preview"
@@ -4348,6 +4402,7 @@ export interface FileRouteTypes {
     | "/api/reports/$type"
     | "/api/resources/$resource"
     | "/api/settings/$section"
+    | "/api/settings/oidc"
     | "/api/setup/status"
     | "/api/system/error-tracking-test"
     | "/api/system/run-alarm"
@@ -4385,6 +4440,10 @@ export interface FileRouteTypes {
     | "/api/apps/expense-categorizer/stats"
     | "/api/apps/expense-categorizer/test"
     | "/api/auth/connected-apps/$grantId"
+    | "/api/auth/oidc/callback"
+    | "/api/auth/oidc/link"
+    | "/api/auth/oidc/start"
+    | "/api/auth/oidc/status"
     | "/api/auth/push/$subscriptionId"
     | "/api/auth/push/test"
     | "/api/auth/tokens/$tokenId"
@@ -4397,7 +4456,6 @@ export interface FileRouteTypes {
     | "/api/backups/restore-points/restore"
     | "/api/banking/connections/$sourceId"
     | "/api/banking/plaid/exchange"
-    | "/api/banking/plaid/exchange-token"
     | "/api/banking/plaid/link-token"
     | "/api/banking/plaid/sandbox-connect"
     | "/api/banking/reconciliations/$sourceId"
@@ -4459,6 +4517,7 @@ export interface FileRouteTypes {
     | "/api/public/invoices/$token"
     | "/api/reports/$type/send"
     | "/api/resources/$resource/$sourceId"
+    | "/api/settings/oidc/test"
     | "/api/settings/payment-options/fee-expenses-preview"
     | "/api/settings/stripe-saved-cards/apply"
     | "/api/settings/stripe-saved-cards/preview"
@@ -4704,9 +4763,12 @@ export interface RootRouteChildren {
   ApiAppsExpenseCategorizerRunRoute: typeof ApiAppsExpenseCategorizerRunRoute
   ApiAppsExpenseCategorizerStatsRoute: typeof ApiAppsExpenseCategorizerStatsRoute
   ApiAppsExpenseCategorizerTestRoute: typeof ApiAppsExpenseCategorizerTestRoute
+  ApiAuthOidcCallbackRoute: typeof ApiAuthOidcCallbackRoute
+  ApiAuthOidcLinkRoute: typeof ApiAuthOidcLinkRoute
+  ApiAuthOidcStartRoute: typeof ApiAuthOidcStartRoute
+  ApiAuthOidcStatusRoute: typeof ApiAuthOidcStatusRoute
   ApiBankingConnectionsSourceIdRoute: typeof ApiBankingConnectionsSourceIdRouteWithChildren
   ApiBankingPlaidExchangeRoute: typeof ApiBankingPlaidExchangeRoute
-  ApiBankingPlaidExchangeTokenRoute: typeof ApiBankingPlaidExchangeTokenRoute
   ApiBankingPlaidLinkTokenRoute: typeof ApiBankingPlaidLinkTokenRoute
   ApiBankingPlaidSandboxConnectRoute: typeof ApiBankingPlaidSandboxConnectRoute
   ApiBankingSimplefinConnectRoute: typeof ApiBankingSimplefinConnectRoute
@@ -5985,6 +6047,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof ApiSettingsSectionRouteImport
       parentRoute: typeof ApiSettingsRoute
     }
+    "/api/settings/oidc": {
+      id: "/api/settings/oidc"
+      path: "/oidc"
+      fullPath: "/api/settings/oidc"
+      preLoaderRoute: typeof ApiSettingsOidcRouteImport
+      parentRoute: typeof ApiSettingsRoute
+    }
     "/api/setup/status": {
       id: "/api/setup/status"
       path: "/status"
@@ -6244,6 +6313,34 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof ApiAuthConnectedAppsGrantIdRouteImport
       parentRoute: typeof ApiAuthConnectedAppsRoute
     }
+    "/api/auth/oidc/callback": {
+      id: "/api/auth/oidc/callback"
+      path: "/api/auth/oidc/callback"
+      fullPath: "/api/auth/oidc/callback"
+      preLoaderRoute: typeof ApiAuthOidcCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    "/api/auth/oidc/link": {
+      id: "/api/auth/oidc/link"
+      path: "/api/auth/oidc/link"
+      fullPath: "/api/auth/oidc/link"
+      preLoaderRoute: typeof ApiAuthOidcLinkRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    "/api/auth/oidc/start": {
+      id: "/api/auth/oidc/start"
+      path: "/api/auth/oidc/start"
+      fullPath: "/api/auth/oidc/start"
+      preLoaderRoute: typeof ApiAuthOidcStartRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    "/api/auth/oidc/status": {
+      id: "/api/auth/oidc/status"
+      path: "/api/auth/oidc/status"
+      fullPath: "/api/auth/oidc/status"
+      preLoaderRoute: typeof ApiAuthOidcStatusRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     "/api/auth/push/$subscriptionId": {
       id: "/api/auth/push/$subscriptionId"
       path: "/$subscriptionId"
@@ -6326,13 +6423,6 @@ declare module "@tanstack/react-router" {
       path: "/api/banking/plaid/exchange"
       fullPath: "/api/banking/plaid/exchange"
       preLoaderRoute: typeof ApiBankingPlaidExchangeRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    "/api/banking/plaid/exchange-token": {
-      id: "/api/banking/plaid/exchange-token"
-      path: "/api/banking/plaid/exchange-token"
-      fullPath: "/api/banking/plaid/exchange-token"
-      preLoaderRoute: typeof ApiBankingPlaidExchangeTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
     "/api/banking/plaid/link-token": {
@@ -6761,6 +6851,13 @@ declare module "@tanstack/react-router" {
       fullPath: "/api/resources/$resource/$sourceId"
       preLoaderRoute: typeof ApiResourcesResourceSourceIdRouteImport
       parentRoute: typeof ApiResourcesResourceRoute
+    }
+    "/api/settings/oidc/test": {
+      id: "/api/settings/oidc/test"
+      path: "/test"
+      fullPath: "/api/settings/oidc/test"
+      preLoaderRoute: typeof ApiSettingsOidcTestRouteImport
+      parentRoute: typeof ApiSettingsOidcRoute
     }
     "/api/settings/payment-options/fee-expenses-preview": {
       id: "/api/settings/payment-options/fee-expenses-preview"
@@ -7620,8 +7717,21 @@ const ApiNotificationsRouteChildren: ApiNotificationsRouteChildren = {
 const ApiNotificationsRouteWithChildren =
   ApiNotificationsRoute._addFileChildren(ApiNotificationsRouteChildren)
 
+interface ApiSettingsOidcRouteChildren {
+  ApiSettingsOidcTestRoute: typeof ApiSettingsOidcTestRoute
+}
+
+const ApiSettingsOidcRouteChildren: ApiSettingsOidcRouteChildren = {
+  ApiSettingsOidcTestRoute: ApiSettingsOidcTestRoute,
+}
+
+const ApiSettingsOidcRouteWithChildren = ApiSettingsOidcRoute._addFileChildren(
+  ApiSettingsOidcRouteChildren,
+)
+
 interface ApiSettingsRouteChildren {
   ApiSettingsSectionRoute: typeof ApiSettingsSectionRoute
+  ApiSettingsOidcRoute: typeof ApiSettingsOidcRouteWithChildren
   ApiSettingsPaymentOptionsFeeExpensesPreviewRoute: typeof ApiSettingsPaymentOptionsFeeExpensesPreviewRoute
   ApiSettingsStripeSavedCardsApplyRoute: typeof ApiSettingsStripeSavedCardsApplyRoute
   ApiSettingsStripeSavedCardsPreviewRoute: typeof ApiSettingsStripeSavedCardsPreviewRoute
@@ -7629,6 +7739,7 @@ interface ApiSettingsRouteChildren {
 
 const ApiSettingsRouteChildren: ApiSettingsRouteChildren = {
   ApiSettingsSectionRoute: ApiSettingsSectionRoute,
+  ApiSettingsOidcRoute: ApiSettingsOidcRouteWithChildren,
   ApiSettingsPaymentOptionsFeeExpensesPreviewRoute:
     ApiSettingsPaymentOptionsFeeExpensesPreviewRoute,
   ApiSettingsStripeSavedCardsApplyRoute: ApiSettingsStripeSavedCardsApplyRoute,
@@ -8387,10 +8498,13 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAppsExpenseCategorizerRunRoute: ApiAppsExpenseCategorizerRunRoute,
   ApiAppsExpenseCategorizerStatsRoute: ApiAppsExpenseCategorizerStatsRoute,
   ApiAppsExpenseCategorizerTestRoute: ApiAppsExpenseCategorizerTestRoute,
+  ApiAuthOidcCallbackRoute: ApiAuthOidcCallbackRoute,
+  ApiAuthOidcLinkRoute: ApiAuthOidcLinkRoute,
+  ApiAuthOidcStartRoute: ApiAuthOidcStartRoute,
+  ApiAuthOidcStatusRoute: ApiAuthOidcStatusRoute,
   ApiBankingConnectionsSourceIdRoute:
     ApiBankingConnectionsSourceIdRouteWithChildren,
   ApiBankingPlaidExchangeRoute: ApiBankingPlaidExchangeRoute,
-  ApiBankingPlaidExchangeTokenRoute: ApiBankingPlaidExchangeTokenRoute,
   ApiBankingPlaidLinkTokenRoute: ApiBankingPlaidLinkTokenRoute,
   ApiBankingPlaidSandboxConnectRoute: ApiBankingPlaidSandboxConnectRoute,
   ApiBankingSimplefinConnectRoute: ApiBankingSimplefinConnectRoute,

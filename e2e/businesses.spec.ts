@@ -179,6 +179,32 @@ test("the timer stays with the business it was filled in", async ({ page, browse
   await owner.context.close();
 });
 
+test("a new expense starts in the currency last used in that business", async ({
+  page,
+  browser,
+}) => {
+  const owner = await newLogin(page, browser, { role: "owner" });
+  const p = owner.page;
+  const name = uniq("Maple Studio");
+  const made = await p.request.post("/api/businesses", {
+    data: { name, country: "CA", currency: "CAD", timezone: "UTC" },
+    headers: { Origin: new URL(p.url()).origin, "X-Freshbos-Business": owner.home.id },
+  });
+  expect(made.status()).toBe(201);
+  const total = p.getByRole("textbox", { name: /^Total \(tax included\)/ });
+  // An expense in USD, in the first business.
+  await p.goto("/expenses/new");
+  await p.getByRole("combobox", { name: "Merchant / Vendor *" }).fill("Paper Supply Co");
+  await total.fill("10");
+  await p.getByRole("button", { name: "Save Expense" }).click();
+  await expect(p).toHaveURL(/\/expenses(\/\d+)?$/);
+
+  await switchTo(p, name);
+  await p.goto("/expenses/new");
+  await expect(total).toHaveAccessibleName(/CAD/);
+  await owner.context.close();
+});
+
 test("an existing login is invited to a second business: accept, roles per business, leave", async ({
   page,
   browser,
@@ -505,6 +531,52 @@ test("API tokens and the MCP address belong to one business", async ({ page, bro
   await anon.close();
 
   await owner.context.close();
+});
+
+test("signing out and changing the password stop push notifications in every business", async ({
+  page,
+  browser,
+}) => {
+  const jane = await newLogin(page, browser, { role: "owner" });
+  const home = jane.home.id;
+  const beta = await createBusiness(jane.page, uniq("Beta Studio"), home);
+  const base64Url = (bytes: ArrayBuffer | Uint8Array) =>
+    Buffer.from(bytes as Uint8Array).toString("base64url");
+  const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, [
+    "deriveBits",
+  ]);
+  const keys = {
+    p256dh: base64Url(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey))),
+    auth: base64Url(crypto.getRandomValues(new Uint8Array(16))),
+  };
+  // A made-up device: nothing is ever sent to it.
+  const device = (name: string) =>
+    `https://fcm.googleapis.com/fcm/send/${uniq(name).replace(" ", "-")}`;
+  const subscribe = async (endpoint: string) => {
+    for (const id of [home, beta])
+      await apiIn(jane.page, id, "POST", "/api/auth/push", { endpoint, keys });
+  };
+  const devices = async (id: string) =>
+    (await apiIn(jane.page, id, "GET", "/api/auth/push")).subscriptions.length as number;
+  const laptop = device("laptop");
+  await subscribe(laptop);
+  await subscribe(device("phone"));
+  expect([await devices(home), await devices(beta)]).toEqual([2, 2]);
+
+  // Signing out is one browser's: the other device keeps its notifications.
+  await apiIn(jane.page, home, "POST", "/api/auth/logout", { pushEndpoint: laptop });
+  await apiIn(jane.page, home, "POST", "/api/auth/login", {
+    identifier: jane.email,
+    password: jane.password,
+  });
+  expect([await devices(home), await devices(beta)]).toEqual([1, 1]);
+
+  await apiIn(jane.page, home, "POST", "/api/auth/change-password", {
+    currentPassword: jane.password,
+    newPassword: `${jane.password}-new`,
+  });
+  expect([await devices(home), await devices(beta)]).toEqual([0, 0]);
+  await jane.context.close();
 });
 
 test("a token that can't be created says why next to the form", async ({ page }) => {

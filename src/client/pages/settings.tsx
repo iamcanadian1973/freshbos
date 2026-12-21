@@ -52,7 +52,6 @@ import { NotificationSettings } from "./notification-settings";
 import { APP_NAME } from "../../shared/app-info";
 import { MIN_PASSWORD_LENGTH } from "../../shared/password-policy";
 import { timeWeekStart } from "../../shared/time-entry-times";
-import { ROLE_DEFINITIONS } from "../../shared/roles";
 import {
   DOCUMENT_ACCENT_SWATCHES,
   DOCUMENT_FONT_OPTIONS,
@@ -74,6 +73,7 @@ import {
   timeZoneOptions,
 } from "./settings/options";
 import { RemindersSettings } from "./settings/reminders";
+import { OidcSettingsSection } from "./settings/oidc";
 import { ErrorTrackingTest } from "./settings/error-tracking-test";
 import { ExpenseSettings } from "./settings/expenses";
 import { EmailTemplatesEditor } from "./settings/email-templates";
@@ -90,6 +90,8 @@ import { useSession } from "../lib/session";
 import { useCanRead } from "../lib/can";
 import { useAccountMappingOptions } from "./reporting/chart-of-accounts";
 import { ServicesChecklist } from "./ops/project-services-picker";
+import { SettingsSectionNav, visibleSettingsNavItems } from "./settings/settings-nav";
+import type { SettingsSectionId } from "./settings/settings-nav";
 
 /** Settings → Business → Date Format: Automatic (the locale's) or one of FreshBooks' formats. */
 function dateFormatOptions(locale: string) {
@@ -118,7 +120,7 @@ function withCurrentOption<T extends { value: string; label: string }>(
  * ========================================================================== */
 
 interface SettingsSectionMeta {
-  id: string;
+  id: SettingsSectionId;
   title: string;
   desc: string;
   icon: ReactNode;
@@ -577,6 +579,29 @@ const SECTIONS: SettingsSectionMeta[] = [
     ),
   },
   {
+    id: "oidc",
+    title: "Single Sign-On (OIDC)",
+    desc: "Sign in with Pocket ID or any OpenID Connect provider, with optional user provisioning",
+    icon: (
+      <svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+        <path
+          d="M18 5L7 10v8c0 6.8 4.7 12.2 11 14 6.3-1.8 11-7.2 11-14v-8L18 5z"
+          fill="var(--accent-soft)"
+          stroke="var(--accent)"
+          strokeWidth="1.8"
+          strokeLinejoin="round"
+        />
+        <circle cx="18" cy="16" r="3" fill="var(--accent)" />
+        <path
+          d="M13.5 23c1-2 2.5-3 4.5-3s3.5 1 4.5 3"
+          stroke="var(--accent)"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+        />
+      </svg>
+    ),
+  },
+  {
     // Its own page (/settings/backups, src/client/pages/backups-settings.tsx). Owner only.
     id: "backups",
     title: "Backups",
@@ -611,14 +636,11 @@ const SECTIONS: SettingsSectionMeta[] = [
   },
 ];
 
-/** Sections this member sees: Backups is for the owner only, Webhooks for owners and admins. */
+/** Sections this member sees: Backups and Single Sign-On are for the owner only, Webhooks for owners and admins. */
 function useVisibleSections(): SettingsSectionMeta[] {
   const session = useSession();
-  const isOwner = session.state?.permissions.role === "owner";
-  const isAdmin = (session.state?.permissions.level ?? 0) >= ROLE_DEFINITIONS.admin.level;
-  return SECTIONS.filter(
-    (s) => (s.id !== "backups" || isOwner) && (s.id !== "webhooks" || isAdmin),
-  );
+  const allowed = new Set(visibleSettingsNavItems(session.state?.permissions).map((s) => s.id));
+  return SECTIONS.filter((s) => allowed.has(s.id));
 }
 
 /* ============================================================================
@@ -2312,6 +2334,7 @@ export function SettingsDetailPage() {
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                   <input
                     type="color"
+                    aria-label="Custom accent color"
                     value={accentColor}
                     onChange={(e) => set("accentColor")(e.target.value)}
                     style={{
@@ -3031,6 +3054,9 @@ export function SettingsDetailPage() {
       case "reminders":
         return <RemindersSettings />;
 
+      case "oidc":
+        return <OidcSettingsSection />;
+
       case "expenses":
         return <ExpenseSettings />;
 
@@ -3115,7 +3141,7 @@ export function SettingsDetailPage() {
               "Time Rounding",
               "Each billable time entry is rounded up before it is valued and invoiced. The logged time itself doesn't change, so you can switch this off at any time.",
             )}
-            <div className="form-grid">
+            <div className="form-grid" style={{ marginBottom: 20 }}>
               <Field label="Round billable time" full>
                 <Select
                   value={str("roundTo") || "none"}
@@ -3349,44 +3375,7 @@ export function SettingsDetailPage() {
       ) : null}
 
       <div className="settings-detail-layout">
-        <nav
-          aria-label="Settings sections"
-          className="settings-section-nav"
-          style={{
-            background: "var(--surface)",
-            border: "1px solid var(--border)",
-            borderRadius: 8,
-            padding: 6,
-            display: "flex",
-            flexDirection: "column",
-            gap: 2,
-          }}
-        >
-          {[...sections, { id: "profile", title: "Account Profile & Security" }].map((s) => {
-            const active = s.id === section;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => navigate({ to: `/settings/${s.id}` })}
-                aria-current={active ? "page" : undefined}
-                style={{
-                  textAlign: "left",
-                  padding: "9px 12px",
-                  borderRadius: 6,
-                  border: "none",
-                  background: active ? "var(--accent-soft)" : "transparent",
-                  color: active ? "var(--accent)" : "var(--text-secondary)",
-                  fontWeight: active ? 700 : 500,
-                  fontSize: 13,
-                  cursor: "pointer",
-                }}
-              >
-                {s.title}
-              </button>
-            );
-          })}
-        </nav>
+        <SettingsSectionNav current={section} />
 
         <section
           className="card pad settings-detail-body"

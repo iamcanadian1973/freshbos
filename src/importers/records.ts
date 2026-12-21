@@ -34,6 +34,7 @@ const NORMALIZED_ONLY = new Set(["clients", "invoices", "estimates", "payments",
 const LOCALLY_CREATED_TABLES: Record<string, string> = {
   clients: "clients",
   invoices: "invoices",
+  invoiceProfiles: "recurring_profiles",
   estimates: "estimates",
   payments: "payments",
   expenses: "expenses",
@@ -58,6 +59,8 @@ const LOCALLY_CREATED_TABLES: Record<string, string> = {
  *   it would overwrite the local record, so it is reported instead.
  * - locked: NOT imported because it would add or change a posting dated on or before the lock date
  *   (Settings → Accounting → Lock Date), like any other change to a closed period (#211).
+ * - issuedHere: a recurring template NOT imported because it has made invoices in Freshbos, which
+ *   owns its schedule and its count from then on, also while it is paused.
  * - failed: NOT imported because writing it failed; the message says why. The rest of the batch
  *   is still imported.
  */
@@ -66,6 +69,7 @@ export type BatchResult = {
   skipped: number;
   conflicts: string[];
   locked?: string[];
+  issuedHere?: string[];
   failed?: Array<{ id: string; message: string }>;
 };
 
@@ -164,11 +168,12 @@ export function importLockDate(sqlite: SqliteDatabase): string | null {
  * ones that still fail are reported in `failed`.
  */
 export function importRecordBatch(
-  ctx: ImportContext,
+  context: ImportContext,
   options: { exportId: string; mode: ImportMode },
   endpointId: string,
   records: unknown[],
 ): BatchResult {
+  const ctx = { ...context, overwrites: options.mode === "refresh" };
   const { sqlite } = ctx;
   // Report snapshots are read-only data from FreshBooks, so they are always refreshed.
   const skipExisting = options.mode === "merge" && !endpointId.startsWith("report:");
@@ -180,6 +185,12 @@ export function importRecordBatch(
   const locallyCreated = localTable
     ? sqlite.prepare(`SELECT 1 FROM "${localTable}" WHERE source_id = ? LIMIT 1`)
     : null;
+  const issuedHere =
+    endpointId === "invoiceProfiles"
+      ? sqlite.prepare(
+          "SELECT 1 FROM recurring_runs WHERE profile_source_id = ? AND invoice_source_id IS NOT NULL LIMIT 1",
+        )
+      : null;
   const posting = TRANSACTION_POSTING[endpointId];
   const guarded = Boolean(posting) || endpointId === "journalEntryDetails";
   const lockDate = guarded ? importLockDate(sqlite) : null;
@@ -190,6 +201,16 @@ export function importRecordBatch(
   const isLocked = (date: unknown) => {
     const d = stringOrNull(date)?.slice(0, 10);
     return Boolean(lockDate && d && d <= lockDate);
+  };
+
+  const localCategory = sqlite.prepare(
+    "SELECT 1 FROM expense_categories WHERE source_id = ? LIMIT 1",
+  );
+  /** Whether an expense's category is written: as in its own step, not over one made or kept here. */
+  const writesCategory = (category: JsonRecord) => {
+    const id = sourceId(category);
+    if (previous.get("expenseCategories", id)) return !skipExisting;
+    return foldSeededExpenseCategory(ctx, category) || !localCategory.get(id);
   };
 
   const importOne = (raw: unknown, result: BatchResult) => {
@@ -207,9 +228,14 @@ export function importRecordBatch(
       return;
     }
     // Starter categories a fresh install seeded are not "records created in Freshbos".
-    if (endpointId === "expenseCategories" && !wasImported) foldSeededExpenseCategory(ctx, raw);
-    if (!wasImported && locallyCreated?.get(id)) {
+    const claimsSeeded =
+      endpointId === "expenseCategories" && !wasImported && foldSeededExpenseCategory(ctx, raw);
+    if (!wasImported && !claimsSeeded && locallyCreated?.get(id)) {
       result.conflicts.push(id);
+      return;
+    }
+    if (issuedHere?.get(id)) {
+      (result.issuedHere ??= []).push(id);
       return;
     }
     if (posting && lockDate) {
@@ -233,10 +259,12 @@ export function importRecordBatch(
     const meta = { exportId: options.exportId, importedAt: ctx.importedAt };
     upsertSourceRecord(sqlite, meta, endpointId, raw);
     importDomainRecord(ctx, endpointId, raw);
-    // importExpense also writes the expense's category. Record it as imported, or the later
-    // expenseCategories step finds the row without a source record and reports it as a conflict.
-    if (endpointId === "expenses" && isRecord(raw.category))
+    // An expense brings its category along. Record it as imported, or the later expenseCategories
+    // step finds the row without a source record and reports it as a conflict.
+    if (endpointId === "expenses" && isRecord(raw.category) && writesCategory(raw.category)) {
       upsertSourceRecord(sqlite, meta, "expenseCategories", raw.category);
+      importDomainRecord(ctx, "expenseCategories", raw.category);
+    }
     upsertBusinessResource(sqlite, endpointId, raw);
     if (!NORMALIZED_ONLY.has(endpointId)) upsertGeneric(sqlite, endpointId, raw);
     result.imported += 1;
@@ -303,6 +331,7 @@ function mergeBatchResult(into: BatchResult, from: BatchResult) {
   into.skipped += from.skipped;
   into.conflicts.push(...from.conflicts);
   if (from.locked?.length) (into.locked ??= []).push(...from.locked);
+  if (from.issuedHere?.length) (into.issuedHere ??= []).push(...from.issuedHere);
   if (from.failed?.length) (into.failed ??= []).push(...from.failed);
 }
 
