@@ -105,7 +105,8 @@ export function templateSettingsFrom(
       Number(tpl?.occurrences ?? 0),
       Number(tpl?.totalOccurrences ?? 0),
     ),
-    sendEmail: tpl ? Boolean(tpl.sendEmail) : true,
+    // A new template makes drafts: it emails the client only when the user picks that.
+    sendEmail: Boolean(tpl?.sendEmail),
     includePdf: tpl ? tpl.includePdf !== false : true,
     autoBill: Boolean(tpl?.autoBill),
     dueOffsetDays:

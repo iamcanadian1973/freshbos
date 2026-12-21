@@ -48,10 +48,10 @@ describe("recurring template settings (#244)", () => {
     expect(frequencyLabel("10d")).toBe("Every 10 days");
   });
 
-  it("defaults a new template to monthly, emailed, due in 30 days, starting today", () => {
+  it("defaults a new template to monthly, saved as a draft, due in 30 days, starting today", () => {
     expect(templateSettingsFrom(null, "2027-01-01")).toMatchObject({
       schedule: { preset: "m", nextDate: "2027-01-01", howMany: "infinite" },
-      sendEmail: true,
+      sendEmail: false,
       includePdf: true,
       autoBill: false,
       dueOffsetDays: "30",
@@ -61,6 +61,22 @@ describe("recurring template settings (#244)", () => {
     expect(scheduleProblem({ ...scheduleFromCode("m", "", "x"), nextDate: "" }, "invoice")).toBe(
       "Choose the next issue date.",
     );
+  });
+
+  it("saves a new template as drafts unless email is picked, and keeps a stored choice", () => {
+    const untouched = templateSettingsFrom(null, "2027-01-01");
+    expect(templateBody({}, untouched, { createDate: "2027-01-01", isNew: true })).toMatchObject({
+      sendEmail: false,
+      includePdf: false,
+    });
+    // Picking email still attaches the PDF, as before.
+    const picked = { ...untouched, sendEmail: true };
+    expect(templateBody({}, picked, { createDate: "2027-01-01", isNew: true })).toMatchObject({
+      sendEmail: true,
+      includePdf: true,
+    });
+    for (const sendEmail of [true, false])
+      expect(templateSettingsFrom({ sendEmail }, "2027-01-01").sendEmail).toBe(sendEmail);
   });
 
   it("turns the editor's invoice body into a template body", () => {
@@ -74,6 +90,7 @@ describe("recurring template settings (#244)", () => {
     settings.schedule.howMany = "count";
     settings.schedule.count = "3";
     settings.autoBill = true;
+    settings.sendEmail = true;
     const invoiceBody = {
       clientSourceId: "7",
       lines: [{ name: "Hosting", qty: 1, unitCost: 100 }],

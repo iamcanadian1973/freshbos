@@ -5,6 +5,7 @@ describe("paymentMethodOptions", () => {
   it("offers manual payment methods including Other", () => {
     const values = PAYMENT_METHODS.map((o) => o.value);
     expect(values).toContain("Other");
+    expect(values).toContain("TelPay");
     expect(values).not.toContain("Stripe");
     expect(values).not.toContain("Credit Note");
     expect(paymentMethodOptions("Other")).toBe(PAYMENT_METHODS);

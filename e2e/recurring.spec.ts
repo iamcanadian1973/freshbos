@@ -50,7 +50,10 @@ test("recurring template: create, pause and resume", async ({ page }) => {
   await pickClient(page, client.organization);
   await page.getByRole("combobox", { name: "Item name" }).fill("Monthly retainer");
   await page.getByRole("textbox", { name: "Rate" }).fill("750");
-  await page.getByRole("radio", { name: "Save it as a draft for me to review and send" }).check();
+  // HQ 6602: a new template starts on draft, and is saved here without touching the choice.
+  await expect(
+    page.getByRole("radio", { name: "Save it as a draft for me to review and send" }),
+  ).toBeChecked();
   await expect(page.getByRole("main")).toContainText("$750.00");
   await page.getByRole("button", { name: "Save Recurring Template" }).click();
   // Its issue date is today, so the first invoice is made right away, as a draft.

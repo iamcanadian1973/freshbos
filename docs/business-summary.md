@@ -26,7 +26,7 @@ Last checked: 21 Dec 2026 (HQ 6601), against the upstream catch-up: upstream `gi
 ## How money comes in
 
 - FusionBooks itself brings in no money. It is how DFS bills its own clients. Source: HQ project 52.
-- Client payments can be recorded by hand, or paid online through Stripe ("Pay now" on the client portal, saved cards, AutoPay, Charge card) or PayPal. Source: [README](../README.md#features), [configuration.md](configuration.md#stripe), [configuration.md](configuration.md#paypal).
+- Client payments can be recorded by hand (check, cash, credit card, bank transfer, PayPal, ACH, TelPay or other), or paid online through Stripe ("Pay now" on the client portal, saved cards, AutoPay, Charge card) or PayPal. Source: [README](../README.md#features), [configuration.md](configuration.md#stripe), [configuration.md](configuration.md#paypal).
 - On our deployment, the Stripe secrets are not set as Worker secrets, PayPal is not set up in Settings, and email sending is off until Kyle decides. Source: [deploy-billing.md](deploy-billing.md#secrets-names-only).
 - Whether DFS will take online payments through Stripe or PayPal: Not decided yet.
 
@@ -36,7 +36,7 @@ All come from upstream Freshbos. Source: [README](../README.md#features) and the
 
 - Invoices and estimates: taxes, discounts, deposits, partial payments, attachments, client portal.
 - Agreements clients e-sign, with templates, several signers and a signed PDF ([agreements.md](agreements.md)).
-- Recurring invoices, issued and emailed on schedule ([recurring-invoices.md](recurring-invoices.md)).
+- Recurring invoices, issued on schedule as drafts, or emailed when chosen ([recurring-invoices.md](recurring-invoices.md)).
 - Reminders, late fees, payment receipts and owner notifications.
 - Payments by hand or through Stripe or PayPal, with refunds, AutoPay and Charge card.
 - Expenses: receipt scanning, emailed-in receipts, AI categorization, recurring expenses ([receipts.md](receipts.md), [ai-categorization.md](ai-categorization.md), [recurring-expenses.md](recurring-expenses.md)).
