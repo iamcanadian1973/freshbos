@@ -279,7 +279,7 @@ async function main() {
   const uploadScriptPath = path.join(outDir, "upload-r2-receipts.mjs");
   const uploadScriptContent = `#!/usr/bin/env node
 /**
- * Uploads all ${fileRows.length} Freshbos receipt & logo files
+ * Uploads all ${fileRows.length} ${APP_NAME} receipt & logo files
  * to the Cloudflare R2 bucket ("freshbos-receipts") or to a running Worker instance.
  *
  * Usage:

@@ -27,6 +27,7 @@ import {
   writeSettingsSection,
 } from "../settings-store";
 import { defineOp, OpError } from "./types";
+import { APP_NAME } from "../../shared/app-info";
 
 /** GET /api/business-profile: the BusinessProfile from settings, with neutral defaults. */
 export const getProfile = defineOp({
@@ -178,7 +179,7 @@ export const createBusiness = defineOp({
     const auth = ctx.session!;
     // A personal access token or a connected app acts in this business only: never makes another.
     if (auth.apiTokenId || auth.oauthGrantId)
-      throw new OpError(403, "Create a business while signed in to Freshbos.");
+      throw new OpError(403, `Create a business while signed in to ${APP_NAME}.`);
     if (!mayCreateBusiness(auth))
       throw new OpError(
         403,

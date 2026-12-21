@@ -646,7 +646,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
         resolve: dohResolver(this.services.fetch ?? ((input, init) => fetch(input, init))),
         recordEvent: this.services.recordEvent,
         mirrorForBackup: () => this.services.identity.mirrorForBackup(),
-        source: this.config.runtimeEnv.appUrl ?? "Freshbos",
+        source: this.config.runtimeEnv.appUrl ?? APP_NAME,
         appVersion: APP_VERSION,
       });
     } catch (err) {

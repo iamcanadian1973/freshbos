@@ -13,6 +13,7 @@ import type { CloudflareOptions, ExhaustiveDataCollection } from "@sentry/cloudf
 import { SAFE_HEADERS, scrubBreadcrumb, scrubEvent, scrubSpan } from "../../shared/error-scrub";
 import { errorTrackingConfig } from "../../shared/error-tracking";
 import type { ErrorTrackingConfig } from "../../shared/error-tracking";
+import { APP_NAME } from "../../shared/app-info";
 
 export type ServerRuntime = "worker" | "durable-object";
 
@@ -108,7 +109,9 @@ export async function sendTestError(): Promise<string | null> {
   if (!Sentry.isEnabled()) return null;
   const eventId = Sentry.captureException(
     // A new message each time, so the SDK never drops a repeat as a duplicate.
-    new Error(`Freshbos test error (server, ${new Date().toISOString()}). Error tracking works.`),
+    new Error(
+      `${APP_NAME} test error (server, ${new Date().toISOString()}). Error tracking works.`,
+    ),
     { tags: { test: "true" } },
   );
   await Sentry.flush(5000);

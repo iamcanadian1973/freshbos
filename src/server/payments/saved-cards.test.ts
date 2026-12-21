@@ -11,6 +11,7 @@ import { writeSettingsSection } from "../settings-store";
 import { STRIPE_API_VERSION } from "../stripe";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
 import { getSavedCard, storeSavedCard } from "./saved-cards";
+import { APP_NAME } from "../../shared/app-info";
 
 const WEBHOOK_SECRET = "whsec_test";
 let apps: Array<ReturnType<typeof createTestApp>> = [];
@@ -600,7 +601,7 @@ describe("auto-bill on recurring invoices", () => {
       checkoutEnabled: false,
     });
     expect(s.events("invoice.autobill_failed")[0].message).toContain(
-      "Freshbos is confirming it with Stripe",
+      `${APP_NAME} is confirming it with Stripe`,
     );
     expect(s.events("invoice.autobill_failed")[0].unknown).toBe(true);
   });

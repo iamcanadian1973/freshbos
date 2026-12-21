@@ -1,6 +1,7 @@
 import { Monitor, Moon, Sun } from "lucide-react";
 import { useTheme } from "../lib/theme";
 import type { ThemePreference } from "../lib/theme";
+import { APP_NAME } from "../../shared/app-info";
 
 const OPTIONS: Array<{ value: ThemePreference; label: string; icon: typeof Sun }> = [
   { value: "system", label: "System", icon: Monitor },
@@ -50,7 +51,7 @@ export function AppearanceSettings() {
     <div className="modal-body" style={{ borderTop: "1px solid var(--border)" }}>
       <h4 className="modal-section-title">Appearance</h4>
       <p className="muted" style={{ fontSize: 13, margin: "0 0 12px" }}>
-        Choose how Freshbos looks on this browser. System follows your device setting (currently{" "}
+        Choose how {APP_NAME} looks on this browser. System follows your device setting (currently{" "}
         {system}).
       </p>
       <div

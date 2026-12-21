@@ -3,6 +3,7 @@
  * device to push notifications (Your account → Push notifications).
  */
 import { APP_COMMIT } from "../../shared/version";
+import { APP_NAME } from "../../shared/app-info";
 
 /** Registers the service worker once the page has loaded. Safe to call more than once. */
 export function registerServiceWorker(): void {
@@ -115,7 +116,7 @@ export function deviceLabel(): string {
             : /Linux/.test(ua)
               ? "Linux"
               : "";
-  return `${isStandalone() ? "Freshbos app" : browser}${os ? ` on ${os}` : ""}`;
+  return `${isStandalone() ? `${APP_NAME} app` : browser}${os ? ` on ${os}` : ""}`;
 }
 
 /** A phone or tablet (touch first): offer the camera for receipts. */

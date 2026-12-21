@@ -13,6 +13,7 @@ import {
   scrubUrl,
 } from "../../shared/error-scrub";
 import type { ErrorTrackingConfig } from "../../shared/error-tracking";
+import { APP_NAME } from "../../shared/app-info";
 
 const DATA_COLLECTION = {
   userInfo: false,
@@ -68,7 +69,9 @@ export function captureClientError(error: unknown, tags: Record<string, string>)
 export async function sendClientTestError(): Promise<string> {
   const eventId = Sentry.captureException(
     // A new message each time, so the SDK never drops a repeat as a duplicate.
-    new Error(`Freshbos test error (browser, ${new Date().toISOString()}). Error tracking works.`),
+    new Error(
+      `${APP_NAME} test error (browser, ${new Date().toISOString()}). Error tracking works.`,
+    ),
     { tags: { test: "true" } },
   );
   await Sentry.flush(5000);

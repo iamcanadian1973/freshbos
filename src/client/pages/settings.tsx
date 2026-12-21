@@ -2838,7 +2838,7 @@ export function SettingsDetailPage() {
               )}
               With it, owners and admins can enter a client's card themselves from an invoice (
               <strong>Charge card</strong>, FreshBooks Advanced Payments). The card goes straight to
-              Stripe in Stripe's own secure field; Freshbos never sees it.
+              Stripe in Stripe's own secure field; {APP_NAME} never sees it.
             </div>
             {allSettings?.payments.stripeCurrencyWarning ? (
               <StripeCurrencyWarning warning={allSettings.payments.stripeCurrencyWarning} />
@@ -2902,7 +2902,7 @@ export function SettingsDetailPage() {
                     }}
                   >
                     Clients can choose PayPal instead of a card when they pay an invoice. Payments
-                    are recorded when PayPal confirms them, and can be refunded from Freshbos.
+                    are recorded when PayPal confirms them, and can be refunded from {APP_NAME}.
                   </div>
                 </div>
               </div>

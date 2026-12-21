@@ -799,7 +799,7 @@ function addDeleted(
       at,
       "in_use",
       ids,
-      `Deleted in FreshBooks, but kept here because ${why} uses it. Delete it in Freshbos if it should go.`,
+      `Deleted in FreshBooks, but kept here because ${why} uses it. Delete it in ${APP_NAME} if it should go.`,
     );
   }
 }
