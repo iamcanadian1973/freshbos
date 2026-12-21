@@ -3752,6 +3752,7 @@ table.report tr.indent td:first-child {
   .ui-floating-timer,
   .ui-floating-timer-pill,
   .toast-wrap,
+  .update-banner,
   .no-print {
     display: none !important;
   }
