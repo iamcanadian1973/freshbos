@@ -9577,7 +9577,8 @@ function createTypedResourceImpl(
           frequency,
           occurrences: Number(body.occurrences ?? 0),
           totalOccurrences: Number(body.totalOccurrences ?? 0),
-          sendEmail: Boolean(body.sendEmail ?? true),
+          // Drafts unless the caller asks: a new template never emails a client by default.
+          sendEmail: Boolean(body.sendEmail ?? false),
           includePdf: Boolean(body.includePdf ?? true),
           autoBill: Boolean(body.autoBill ?? false),
           description: str(body.description),

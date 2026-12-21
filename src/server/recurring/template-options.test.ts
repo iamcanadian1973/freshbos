@@ -392,6 +392,29 @@ describe("the template's own recipients and email", () => {
   });
 });
 
+describe("what a template does with each invoice (HQ 6602)", () => {
+  const lines = [{ name: "Hosting", qty: 1, unitCost: 100 }];
+
+  it("a new one saved without a choice makes a draft and emails nobody", async () => {
+    const { deps, template, profile, invoice, sends } = setup();
+    const tpl = template({ sendEmail: undefined, lines });
+    expect(profile(tpl.sourceId).sendEmail).toBe(false);
+    const [run] = await runProfile(deps, profile(tpl.sourceId), { today: "2027-01-31" });
+    expect(invoice(run.invoiceSourceId!).v3Status).toBe("draft");
+    expect(run.sent).toBe(false);
+    expect(sends).toHaveLength(0);
+  });
+
+  it("an existing one that emails still does after a save that doesn't name the choice", async () => {
+    const { t, deps, template, profile, sends } = setup();
+    const tpl = template({ sendEmail: true, lines });
+    updateTypedResource(t.db, "recurringProfiles", tpl.sourceId, { notes: "Thanks" });
+    expect(profile(tpl.sourceId).sendEmail).toBe(true);
+    await runProfile(deps, profile(tpl.sourceId), { today: "2027-01-31" });
+    expect(sends).toHaveLength(1);
+  });
+});
+
 describe("invoices from a template, and archive / delete / restore", () => {
   it("lists which template made each invoice, older invoices included", async () => {
     const { deps, template, profile, invoice, t } = setup();

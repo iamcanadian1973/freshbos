@@ -5449,6 +5449,7 @@ export const PAYMENT_METHODS: Option[] = [
   "Bank Transfer",
   "PayPal",
   "ACH",
+  "TelPay",
   "Other",
 ].map((m) => ({ value: m, label: m }));
 

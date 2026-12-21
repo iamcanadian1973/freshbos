@@ -5467,6 +5467,7 @@ export function BillsPage() {
                   <option>Credit Card</option>
                   <option>Check</option>
                   <option>Cash</option>
+                  <option>TelPay</option>
                 </select>
               </div>
               <button
