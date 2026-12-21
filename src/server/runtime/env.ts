@@ -77,6 +77,11 @@ export type FreshbosVars = {
    * Refused unless ENVIRONMENT is "development".
    */
   GOOGLE_DRIVE_API_BASE_URL?: string;
+  /**
+   * Development only: allow http://localhost / 127.0.0.1 OIDC issuers and endpoints for local testing.
+   * Refused unless ENVIRONMENT is "development".
+   */
+  OIDC_ALLOW_LOCALHOST?: string;
   /** This copy's GitHub repository ("owner/name") for the update banner's links (docs/updating.md). */
   FRESHBOS_REPOSITORY?: string;
   /** "off" stops the check for newer releases (docs/updating.md). */
@@ -191,6 +196,7 @@ const VarsSchema = z
       (v) => v === undefined || httpOrigin(v) !== null,
       "GOOGLE_DRIVE_API_BASE_URL must be an absolute http(s) URL, e.g. http://localhost:4394",
     ),
+    OIDC_ALLOW_LOCALHOST: optionalString,
   })
   .superRefine((v, ctx) => {
     // A fake Stripe is for development and tests only: a production Worker must talk to Stripe.
@@ -216,6 +222,14 @@ const VarsSchema = z
         path: ["GOOGLE_DRIVE_API_BASE_URL"],
         message:
           "GOOGLE_DRIVE_API_BASE_URL is for development only (ENVIRONMENT=development). Remove it in production.",
+      });
+    }
+    if (v.OIDC_ALLOW_LOCALHOST && v.ENVIRONMENT !== "development") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["OIDC_ALLOW_LOCALHOST"],
+        message:
+          "OIDC_ALLOW_LOCALHOST is for development only (ENVIRONMENT=development). Remove it in production.",
       });
     }
   });
@@ -249,7 +263,11 @@ export function loadRuntimeConfig(env: WorkerEnv): RuntimeConfig {
   if (cached) return cached;
 
   const vars: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) if (typeof value === "string") vars[key] = value;
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value === "string") vars[key] = value;
+    else if (key === "UPDATE_CHECK" && (typeof value === "boolean" || typeof value === "number"))
+      vars[key] = String(value);
+  }
 
   const parsed = VarsSchema.safeParse(vars);
   if (!parsed.success) {
@@ -264,7 +282,8 @@ export function loadRuntimeConfig(env: WorkerEnv): RuntimeConfig {
   const config: RuntimeConfig = {
     runtimeEnv: {
       runtime: "worker",
-      appUrl: v.APP_URL ? v.APP_URL.replace(/\/$/, "") : null,
+      // Freshbos is served at the root of its address: a pasted page address would break every link.
+      appUrl: v.APP_URL ? httpOrigin(v.APP_URL) : null,
       production: v.ENVIRONMENT !== "development",
       allowedOrigins: (v.ALLOWED_ORIGINS ?? "")
         .split(",")

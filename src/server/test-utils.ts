@@ -11,7 +11,9 @@ import { businessRuntimeEnv, createServices, prepareDatabase } from "./app-conte
 import type { AppDeps, RuntimeEnv } from "./app-context";
 import type { FileStorage } from "./file-storage";
 import { configureSecretKey } from "./security/secret-box";
-import { configureEmailRuntime } from "./services/email-service";
+import { stopPush } from "./notifications/push";
+import { configureEmailBinding, configureEmailRuntime } from "./services/email-service";
+import { writeSettingsSection } from "./settings-store";
 import { createSqliteFileStorage } from "./storage/sqlite-file-storage";
 import { startFetch } from "./start-test-harness";
 import type { StartBackend, TestWorld } from "./start-test-harness";
@@ -128,6 +130,8 @@ export function createTestApp(
     defer: options.defer,
     directory: directory.client,
     businessDoName: doName,
+    stopPushIn: async (name, userSourceId, endpoint) =>
+      stopPush(world.backends.get(name)!.services.db, userSourceId, endpoint),
   };
   configureEmailRuntime({ runtime: env.runtime, env: env.vars });
   // Process-wide, like the Durable Object's startup: an app without the key really has no encryption.
@@ -139,7 +143,7 @@ export function createTestApp(
   const vars: Record<string, string> = env.production ? {} : { ENVIRONMENT: "development" };
   if (env.appUrl) vars.APP_URL = env.appUrl;
   if (env.allowedOrigins.length) vars.ALLOWED_ORIGINS = env.allowedOrigins.join(",");
-  // The Worker reads the same secret (requireAdminToken) as the Durable Object.
+  // The Worker reads the same secret (refuseWrongAdminToken) as the Durable Object.
   if (options.adminToken) vars.ADMIN_SEED_TOKEN = options.adminToken;
   const backend: StartBackend = {
     services,
@@ -268,6 +272,57 @@ export const TEST_BUSINESS = {
   currency: "USD",
   timezone: "America/New_York",
 };
+
+/**
+ * Sends an agreement to one signer, who signs it: its id, and its signed PDF's storage key and
+ * fingerprint. `app` is signed in as the owner. Email is set up in Settings for it, and nothing is sent.
+ */
+export async function signAgreement(app: ReturnType<typeof createTestApp>) {
+  const ok = async (method: string, path: string, body?: unknown) => {
+    const res = await app.request(method, path, body);
+    if (res.status >= 300) throw new Error(`${path}: ${res.status} ${JSON.stringify(res.json)}`);
+    return res.json.data as Record<string, any>;
+  };
+  const owner = app.getCookie();
+  writeSettingsSection(app.db, "emails", {
+    provider: "cloudflare",
+    smtpFrom: "billing@example.com",
+  });
+  let mail = "";
+  configureEmailBinding({
+    send: async (m) => {
+      mail += String(m.text ?? "");
+      return { messageId: "<m@example.com>" };
+    },
+  });
+  try {
+    const client = await ok("POST", "/api/resources/clients", {
+      organization: "Globex Corp",
+      email: "sam@example.com",
+    });
+    const { sourceId } = await ok("POST", "/api/agreements", {
+      title: "Services agreement",
+      bodyHtml: "<p>Please sign.</p>",
+      clientSourceId: client.sourceId,
+      signers: [{ name: "Sam Client", email: "sam@example.com" }],
+    });
+    await ok("POST", `/api/agreements/${sourceId}/send`, {});
+    app.setCookie("");
+    await ok("POST", `/api/public/agreements/${/\/sign\/([A-Za-z0-9_-]+)/.exec(mail)?.[1]}/sign`, {
+      signature: { type: "typed", text: "Sam Client" },
+      consent: true,
+    });
+    app.setCookie(owner);
+    const { signedPdfHash } = await ok("GET", `/api/agreements/${sourceId}`);
+    return {
+      sourceId: String(sourceId),
+      key: `agreements/${sourceId}/signed.pdf`,
+      hash: String(signedPdfHash),
+    };
+  } finally {
+    configureEmailBinding(null);
+  }
+}
 
 /**
  * Another business in `app`'s install: created in the directory, with its own database, served by
