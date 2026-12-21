@@ -1,10 +1,10 @@
 ---
-title: 'HQ 6366: user-visible brand name comes from APP_NAME'
+title: "HQ 6366: user-visible brand name comes from APP_NAME"
 type: chore
-ticket: ''
-created: '2026-12-20'
+ticket: ""
+created: "2026-12-20"
 status: built
-baseline_revision: '3906cedb15a96c66948033aeb9e0081511f077ed'
+baseline_revision: "3906cedb15a96c66948033aeb9e0081511f077ed"
 route: full
 route_source: auto
 risk: low
@@ -33,12 +33,12 @@ context: [src/shared/app-info.ts, AGENTS.md]
 
 ## I/O & Edge-Case Matrix
 
-| ID | Scenario | Input / State | Expected Output / Behavior | Error Handling |
-|----|----------|--------------|---------------------------|----------------|
-| AC-6366-1a | user-visible text | any string literal, template part or JSX text under src/ or public/sw.js outside console.* calls | contains no "Freshbos" except the allowed internal identifiers | test names file:line |
-| AC-6366-1b | planted regression | a new message typed with "Freshbos" | guard test fails | — |
-| AC-6366-1c | static PWA files | public/manifest.webmanifest name/short_name, public/sw.js fallback title | equal APP_NAME | test fails on drift |
-| AC-6366-1d | internal ids | X-Freshbos-Business header, Freshbos-Signature, FreshbosPDFSans | still allowed, unchanged | — |
+| ID         | Scenario           | Input / State                                                                                    | Expected Output / Behavior                                     | Error Handling       |
+| ---------- | ------------------ | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- | -------------------- |
+| AC-6366-1a | user-visible text  | any string literal, template part or JSX text under src/ or public/sw.js outside console.* calls | contains no "Freshbos" except the allowed internal identifiers | test names file:line |
+| AC-6366-1b | planted regression | a new message typed with "Freshbos"                                                              | guard test fails                                               | —                    |
+| AC-6366-1c | static PWA files   | public/manifest.webmanifest name/short_name, public/sw.js fallback title                         | equal APP_NAME                                                 | test fails on drift  |
+| AC-6366-1d | internal ids       | X-Freshbos-Business header, Freshbos-Signature, FreshbosPDFSans                                  | still allowed, unchanged                                       | —                    |
 
 </frozen-after-approval>
 
@@ -53,12 +53,14 @@ context: [src/shared/app-info.ts, AGENTS.md]
 ## Tasks & Acceptance
 
 **Execution:**
+
 - [ ] `src/shared/brand-name.test.ts` -- new guard test (write first, see it fail): parse src/**/*.{ts,tsx} (not tests) and public/sw.js with the TypeScript compiler API; collect StringLiteral, NoSubstitutionTemplateLiteral, template head/middle/tail and JsxText not inside a `console.*` call; strip SQL `--` comment lines; remove allowed internal identifiers; fail listing file:line for any remaining "Freshbos". Also assert manifest name/short_name and sw.js fallback equal APP_NAME.
 - [ ] Each Code Map file -- replace the typed name with `${APP_NAME}` -- one brand setting.
 - [ ] Three tests above -- expect APP_NAME text.
 - [ ] `docs/business-summary.md` -- one line only if it lists brand handling; else leave.
 
 **Acceptance Criteria:**
+
 - AC-6366-1: WHEN the guard test runs, the system shall report no user-visible "Freshbos", and shall fail when one is planted.
 - AC-6366-2: WHEN check, unit tests, build, cf deploy dry run, both smoke tests, e2e and the error-scrub test run on the PR head, each shall pass.
 
@@ -67,7 +69,7 @@ context: [src/shared/app-info.ts, AGENTS.md]
 - Implemented directly, not by a subagent: the Orca worker rule allows no helper workers, and step 3 allows direct work when none is available.
 - Guard test written first: red on 3906cedb with 34 hits in 24 files plus manifest and sw.js; green after.
 - Extra hits the test found beyond the Code Map: `src/scripts/export-d1-seed.ts` 282 (a comment inside the generated upload script's template string, so the operator sees it) now reads APP_NAME; `src/scripts/bench-memory.ts` names the Durable Object class, so DO class names joined the test's internal list.
-- `vp check --fix` placed nothing; imports were added after each file's last import. Docs: `docs/deploy-billing.md` (fork file list, catch-up note now says the guard test flags new upstream messages) and `docs/business-summary.md`.
+- Docs: `docs/deploy-billing.md` (fork file list, catch-up note now says the guard test flags new upstream messages) and `docs/business-summary.md`.
 
 ## Design Notes
 
@@ -76,6 +78,7 @@ Static PWA files (manifest, service worker) are served from public/ untouched, s
 ## Verification
 
 **Commands:**
+
 - `pnpm vitest run src/shared/brand-name.test.ts` -- expected: red on baseline, green after.
 - `pnpm run check` -- pass
 - `pnpm test` -- pass
