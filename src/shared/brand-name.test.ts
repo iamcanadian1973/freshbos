@@ -118,9 +118,12 @@ describe("the shown name comes from APP_NAME", () => {
 
   it("no string or JSX text people can see says the old name", () => {
     const files = [...sourceFiles(path.join(root, "src")), path.join(root, "public/sw.js")];
-    const hits = files.flatMap((f) =>
-      visibleOldName(path.relative(root, f), readFileSync(f, "utf-8")),
-    );
+    // Parsing all ~900 files took over 5 s on CI's Node 22. Only a file that has the old name
+    // anywhere in it can show it, so parse just those (about one in nine).
+    const hits = files.flatMap((f) => {
+      const code = readFileSync(f, "utf-8");
+      return code.includes(OLD_NAME) ? visibleOldName(path.relative(root, f), code) : [];
+    });
     expect(hits).toEqual([]);
   });
 
