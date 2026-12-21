@@ -59,10 +59,14 @@ function visibleOldName(fileName: string, code: string): string[] {
   const file = ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, true, kind);
   const hits: string[] = [];
   const check = (node: ts.Node, text: string) => {
-    const shown = text
-      .split("\n")
-      .filter((line) => !line.trim().startsWith("--")) // SQL comments inside a query string
-      .join("\n");
+    // SQL comments inside a query string. Only in SQL: a shown "-- Sent by …" line still counts.
+    const isSql = /\b(SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|WITH)\b/.test(text);
+    const shown = isSql
+      ? text
+          .split("\n")
+          .filter((line) => !line.trim().startsWith("--"))
+          .join("\n")
+      : text;
     const left = INTERNAL.reduce((t, re) => t.replace(re, ""), shown);
     if (left.includes(OLD_NAME)) {
       const { line } = file.getLineAndCharacterOfPosition(node.getStart(file));
@@ -109,10 +113,12 @@ describe("the shown name comes from APP_NAME", () => {
       `const sql = \`\n  -- kept by ${OLD_NAME}\n  SELECT 1\`;`,
       `throw new Error("Sign in to ${OLD_NAME} first.");`,
       `const t = \`Open \${x} in ${OLD_NAME}\`;`,
+      `const sig = \`Thanks\n-- Sent by ${OLD_NAME}\`;`,
     ].join("\n");
     expect(visibleOldName("a.ts", planted)).toEqual([
       `a.ts:7: Sign in to ${OLD_NAME} first.`,
       `a.ts:8: in ${OLD_NAME}`,
+      `a.ts:9: Thanks\n-- Sent by ${OLD_NAME}`,
     ]);
     expect(visibleOldName("b.tsx", `const x = <p>Choose how ${OLD_NAME} looks</p>;`)).toEqual([
       `b.tsx:1: Choose how ${OLD_NAME} looks`,

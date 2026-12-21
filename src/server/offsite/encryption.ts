@@ -17,8 +17,9 @@
  * one (possibly empty) last chunk.
  */
 
-const MAGIC = new TextEncoder().encode("FBOSENC1");
 import { APP_NAME } from "../../shared/app-info";
+
+const MAGIC = new TextEncoder().encode("FBOSENC1");
 export const HEADER_BYTES = MAGIC.length + 4 + 16 + 8 + 4;
 /** Plaintext bytes per chunk. */
 export const CHUNK_BYTES = 1024 * 1024;

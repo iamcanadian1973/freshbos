@@ -7,7 +7,7 @@ Last checked: 20 Dec 2026 (HQ 5970), against the upstream catch-up: upstream `gi
 ## What it is
 
 - FusionBooks is Digital Fusion Studios' copy of Freshbos, an open-source (MIT) invoicing and accounting app. Repo `iamcanadian1973/freshbos`, upstream `github.com/wesbos/freshbos`. Source: [README](../README.md), [LICENSE](../LICENSE), HQ project 52.
-- The name shown in the app is FusionBooks since 19 Dec 2026. It is set in one place, `APP_NAME` in `src/shared/app-info.ts`. Internal names (Worker, bucket, package, database class) still say freshbos. Source: PR #2, HQ 6125.
+- The name shown in the app is FusionBooks since 19 Dec 2026. It is set in one place, `APP_NAME` in `src/shared/app-info.ts`; `src/shared/brand-name.test.ts` fails if a message people see says Freshbos again (HQ 6366). Internal names (Worker, bucket, package, database class) still say freshbos. Source: PR #2, HQ 6125.
 - It runs on Kyle's own Cloudflare account: one Worker (`freshbos-billing`), SQLite Durable Objects for the books and for sign-in, and its own R2 bucket for files. Address: `billing.digitalfusionstudios.com`. Source: [deploy-billing.md](deploy-billing.md), HQ 5822.
 
 ## Who uses it
@@ -51,7 +51,7 @@ All come from upstream Freshbos. Source: [README](../README.md#features) and the
 - Update banner: owners see when upstream has a new release (a daily check; `UPDATE_CHECK=off` stops it).
 - Optional error tracking with Sentry, off unless `SENTRY_DSN` is set ([configuration.md](configuration.md#error-tracking-sentry)).
 
-DFS changes on top of upstream: the DFS deployment record and the `cf` 1.2.0 pin (PR #1), the FusionBooks name (PR #2), this summary (PR #3), and the upstream catch-up (HQ 5970). The full list is in [deploy-billing.md](deploy-billing.md#catching-up-with-upstream-freshbos).
+DFS changes on top of upstream: the DFS deployment record and the `cf` 1.2.0 pin (PR #1), the FusionBooks name (PR #2), this summary (PR #3), and the upstream catch-up (HQ 5970), and the brand name in the messages that catch-up brought in (HQ 6366). The full list is in [deploy-billing.md](deploy-billing.md#catching-up-with-upstream-freshbos).
 
 Built but not switched on in our deployment: email, Stripe, PayPal, bank feeds (Plaid), Sentry, off-site backups and admin import/backup routes are not set up. Source: [deploy-billing.md](deploy-billing.md#secrets-names-only).
 
