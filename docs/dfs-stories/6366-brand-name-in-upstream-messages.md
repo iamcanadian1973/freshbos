@@ -54,7 +54,7 @@ context: [src/shared/app-info.ts, AGENTS.md]
 
 **Execution:**
 
-- [ ] `src/shared/brand-name.test.ts` -- new guard test (write first, see it fail): parse src/**/*.{ts,tsx} (not tests) and public/sw.js with the TypeScript compiler API; collect StringLiteral, NoSubstitutionTemplateLiteral, template head/middle/tail and JsxText not inside a `console.*` call; strip SQL `--` comment lines; remove allowed internal identifiers; fail listing file:line for any remaining "Freshbos". Also assert manifest name/short_name and sw.js fallback equal APP_NAME.
+- [ ] `src/shared/brand-name.test.ts` -- new guard test (write first, see it fail): parse src/**/*.{ts,tsx} (not tests) and public/sw.js with the TypeScript compiler API; collect StringLiteral, NoSubstitutionTemplateLiteral, template head/middle/tail and JsxText not inside a `console.*` call; strip SQL `--` comment lines only in SQL queries (a sql`` template or the query passed to `.prepare`/`.exec`, fix round 1); remove allowed internal identifiers; fail listing file:line for any remaining "Freshbos". Also assert manifest name/short_name and sw.js fallback equal APP_NAME.
 - [ ] Each Code Map file -- replace the typed name with `${APP_NAME}` -- one brand setting.
 - [ ] Three tests above -- expect APP_NAME text.
 - [ ] `docs/business-summary.md` -- one line only if it lists brand handling; else leave.
@@ -79,8 +79,8 @@ Static PWA files (manifest, service worker) are served from public/ untouched, s
 
 **Commands:**
 
-- `pnpm vitest run src/shared/brand-name.test.ts` -- expected: red on baseline, green after.
+- `pnpm exec vp test run src/shared/brand-name.test.ts` -- expected: red on baseline, green after.
 - `pnpm run check` -- pass
 - `pnpm test` -- pass
 - `pnpm run build` -- pass
-- cf deploy dry run, both smoke tests, `pnpm run test:e2e`, `src/shared/error-scrub.test.ts` -- pass (exact scripts from package.json).
+- cf deploy dry run, both smoke tests, `pnpm run e2e`, `src/shared/error-scrub.test.ts` -- pass (exact scripts from package.json).

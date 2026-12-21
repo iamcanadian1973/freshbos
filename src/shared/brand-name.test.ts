@@ -49,6 +49,26 @@ function isConsoleCall(node: ts.Node): boolean {
   );
 }
 
+/** The calls that take a SQL query as their first argument (SQLite `prepare`, DO storage `exec`). */
+const SQL_CALLS = new Set(["prepare", "exec"]);
+
+/** True when the string is a SQL query: a sql`…` template, or the query passed to prepare/exec. */
+function isSqlQuery(node: ts.Node): boolean {
+  let literal = node;
+  if (ts.isTemplateHead(node)) literal = node.parent;
+  else if (ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) literal = node.parent.parent;
+  const parent = literal.parent;
+  if (ts.isTaggedTemplateExpression(parent)) {
+    return ts.isIdentifier(parent.tag) && parent.tag.text === "sql";
+  }
+  return (
+    ts.isCallExpression(parent) &&
+    parent.arguments[0] === literal &&
+    ts.isPropertyAccessExpression(parent.expression) &&
+    SQL_CALLS.has(parent.expression.name.text)
+  );
+}
+
 /** The shown text in one file that still says the old name, as "file:line: text". */
 function visibleOldName(fileName: string, code: string): string[] {
   const kind = fileName.endsWith(".tsx")
@@ -59,9 +79,8 @@ function visibleOldName(fileName: string, code: string): string[] {
   const file = ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, true, kind);
   const hits: string[] = [];
   const check = (node: ts.Node, text: string) => {
-    // SQL comments inside a query string. Only in SQL: a shown "-- Sent by …" line still counts.
-    const isSql = /\b(SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|WITH)\b/.test(text);
-    const shown = isSql
+    // SQL comments inside a query. Only in a query: a shown "-- Sent by …" line still counts.
+    const shown = isSqlQuery(node)
       ? text
           .split("\n")
           .filter((line) => !line.trim().startsWith("--"))
@@ -110,15 +129,19 @@ describe("the shown name comes from APP_NAME", () => {
       `// ${OLD_NAME} in a comment`,
       `console.error("[${OLD_NAME}] a log line");`,
       `const h = { "X-${OLD_NAME}-Business": "1", "${OLD_NAME}-Signature": "s" };`,
-      `const sql = \`\n  -- kept by ${OLD_NAME}\n  SELECT 1\`;`,
+      `db.prepare(\`\n  -- kept by ${OLD_NAME}\n  SELECT 1\`);`,
+      `sql.exec(\`SELECT \${a}\n  -- kept by ${OLD_NAME}\n  FROM t\`);`,
+      `const q = sql\`\n  -- kept by ${OLD_NAME}\n  1\`;`,
       `throw new Error("Sign in to ${OLD_NAME} first.");`,
       `const t = \`Open \${x} in ${OLD_NAME}\`;`,
       `const sig = \`Thanks\n-- Sent by ${OLD_NAME}\`;`,
+      `const note = \`UPDATE your card\n-- The ${OLD_NAME} team\`;`,
     ].join("\n");
     expect(visibleOldName("a.ts", planted)).toEqual([
-      `a.ts:7: Sign in to ${OLD_NAME} first.`,
-      `a.ts:8: in ${OLD_NAME}`,
-      `a.ts:9: Thanks\n-- Sent by ${OLD_NAME}`,
+      `a.ts:13: Sign in to ${OLD_NAME} first.`,
+      `a.ts:14: in ${OLD_NAME}`,
+      `a.ts:15: Thanks\n-- Sent by ${OLD_NAME}`,
+      `a.ts:17: UPDATE your card\n-- The ${OLD_NAME} team`,
     ]);
     expect(visibleOldName("b.tsx", `const x = <p>Choose how ${OLD_NAME} looks</p>;`)).toEqual([
       `b.tsx:1: Choose how ${OLD_NAME} looks`,
