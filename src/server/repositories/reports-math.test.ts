@@ -233,10 +233,10 @@ describe("sales tax summary", () => {
     const { db } = books();
     const tax = runReport(db, "tax-summary", YEAR);
     const vat = row(tax, "VAT");
-    // cells: rate, taxable invoiced, taxes billed, taxes paid, net owing
+    // cells: rate, taxable invoiced, taxes billed, taxable expenses, taxes paid, net owing
     expect(vat[2]).toBe(18);
-    expect(vat[3]).toBe(13);
-    expect(vat[4]).toBe(5);
+    expect(vat[4]).toBe(13);
+    expect(vat[5]).toBe(5);
     expect(card(tax, "Net Tax Owing")).toBe(5);
     // Total invoiced includes the untaxed invoice: 198 + 50.
     expect(card(tax, "Total Invoiced")).toBe(248);
@@ -421,7 +421,11 @@ describe("negative ledger amounts", () => {
 
   it("journal entry shows a negative credit as a debit, so the lines add up to the totals", () => {
     const db = writeOff();
-    const je = runReport(db, "journal-entry", { start: "2024-05-01", end: "2024-05-31" });
+    const je = runReport(db, "journal-entry", {
+      start: "2024-05-01",
+      end: "2024-05-31",
+      includeAutomatic: "1",
+    });
     const lines = je.rows.filter((r) => r.kind === "line");
     const sales = lines.find((r) => String(r.cells[1]).includes("Sales"))!;
     expect(sales.cells.slice(3)).toEqual([10, ""]);

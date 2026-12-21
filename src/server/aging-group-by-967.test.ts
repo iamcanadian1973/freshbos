@@ -3,7 +3,7 @@
  * due date, the default) or Outstanding (days since the issue date), AP Aging's row order, and the
  * drill-down links from a client's amounts to its invoices.
  */
-import { afterEach, beforeEach, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { createTestApp, TEST_OWNER } from "./test-utils";
 import { runReport } from "./repositories/reports";
 import { businessToday, loadReportBusinessInfo } from "./repositories/business-info";
@@ -152,13 +152,13 @@ it("links a client's amounts to its invoices only when the report is as of today
   const now = runReport(app.db, "accounts-aging", { asOf: today, currency: "USD" });
   const row = now.rows.find((r) => r.label === "Acme Inc.")!;
   const id = encodeURIComponent(acme.sourceId);
-  expect(row.href).toBe(`/invoices?client=${id}&bucket=outstanding&currency=USD`);
+  expect(row.href).toBe(`/invoices?client=${id}&bucket=outstanding&currency=USD&to=${today}`);
   expect(row.cellHrefs).toEqual([
     null,
-    `/invoices?client=${id}&aging=1-30&currency=USD`,
-    `/invoices?client=${id}&aging=31-60&currency=USD`,
-    `/invoices?client=${id}&aging=61-90&currency=USD`,
-    `/invoices?client=${id}&aging=91%2B&currency=USD`,
+    `/invoices?client=${id}&aging=1-30&currency=USD&to=${today}`,
+    `/invoices?client=${id}&aging=31-60&currency=USD&to=${today}`,
+    `/invoices?client=${id}&aging=61-90&currency=USD&to=${today}`,
+    `/invoices?client=${id}&aging=91%2B&currency=USD&to=${today}`,
     row.href,
   ]);
 
@@ -169,7 +169,7 @@ it("links a client's amounts to its invoices only when the report is as of today
   });
   const issued = byIssue.rows.find((r) => r.label === "Acme Inc.")!;
   expect(issued.cellHrefs?.[1]).toBe(
-    `/invoices?client=${id}&bucket=outstanding&currency=USD&from=${back(60)}&to=${back(31)}`,
+    `/invoices?client=${id}&bucket=outstanding&currency=USD&to=${back(31)}&from=${back(60)}`,
   );
   expect(issued.cellHrefs?.[3]).toBe(
     `/invoices?client=${id}&bucket=outstanding&currency=USD&to=${back(91)}`,
@@ -194,4 +194,225 @@ it("keeps a member with Client Access to their own clients", async () => {
     { allowClient: (id) => id === acme.sourceId },
   );
   expect(r.rows.map((x) => x.label)).toEqual(["Acme Inc.", "Total Accounts Receivable (USD)"]);
+});
+
+describe("#992 review", () => {
+  it("opens the invoices of a bucket even when their issue date is a timestamp", async () => {
+    const { filterInvoiceList } = await import("../shared/invoice-list");
+    const row = (createDate: string) => ({
+      sourceId: createDate,
+      clientSourceId: "c1",
+      createDate,
+      amount: 100,
+      outstanding: 100,
+      status: "sent",
+      currencyCode: "USD",
+      clientName: "Acme Inc.",
+      description: "",
+      deposit: {},
+    });
+    const rows = [row("2026-11-19T09:15:00Z"), row("2026-12-20T14:30:00Z")];
+    const f = {
+      today: "2026-12-20",
+      defaultCurrency: "USD",
+      kpiCurrency: "USD",
+      client: "c1",
+      bucket: "outstanding" as const,
+    };
+    const ids = (from: string, to: string) =>
+      filterInvoiceList(rows, [], { ...f, from, to }).map((r) => r.sourceId);
+    expect(ids("2026-11-19", "2026-11-19")).toEqual(["2026-11-19T09:15:00Z"]);
+    expect(ids("2026-11-21", "2026-12-20")).toEqual(["2026-12-20T14:30:00Z"]);
+  });
+
+  it("doesn't link a client with a payment dated after today, and says why", async () => {
+    const acme = await add("clients", { organization: "Acme Inc.", currencyCode: "USD" });
+    const today = businessToday(loadReportBusinessInfo(app.db));
+    const d = new Date(`${today}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + 1);
+    const tomorrow = d.toISOString().slice(0, 10);
+    const inv = await invoice(acme.sourceId, today, today, 100);
+    await add("payments", { invoiceSourceId: inv.sourceId, date: tomorrow, amount: 100 });
+    const r = runReport(app.db, "accounts-aging", { asOf: today, currency: "USD" });
+    const row = r.rows.find((x) => x.label === "Acme Inc.")!;
+    expect(row.cells.at(-1)).toBe(100);
+    expect(row.href).toBeUndefined();
+    expect(row.cellHrefs).toBeUndefined();
+    expect(r.footnotes?.join(" ")).toContain("dated after the report date");
+  });
+
+  it("keeps two vendors with the same name apart on AP Aging", async () => {
+    await bill("Same Vendor LLC", "2026-06-01", "2026-06-15", "100.00");
+    await bill("Same Vendor LLC", "2026-06-01", "2026-06-15", "200.00");
+    const r = runReport(app.db, "accounts-payable-aging", { asOf, currency: "USD" });
+    expect(r.rows.filter((x) => x.label === "Same Vendor LLC").map((x) => x.cells.at(-1))).toEqual([
+      200, 100,
+    ]);
+  });
+
+  it("gives Outstanding's columns keys of their own, so a sort doesn't carry over", () => {
+    const keys = (groupBy?: string) =>
+      runReport(app.db, "accounts-aging", { asOf, currency: "USD", groupBy }).columns.map(
+        (c) => c.key,
+      );
+    const overdue = keys();
+    expect(
+      keys("outstanding").filter((k) => k !== "client" && k !== "tot" && overdue.includes(k)),
+    ).toEqual([]);
+  });
+});
+
+describe("Accounts Payable Aging drill-down (#991)", () => {
+  it("links a vendor's amounts to its bills only when the report is as of today, and each link opens the exact bills", async () => {
+    const vendor = await add("billVendors", { name: "Paper & Co.", currencyCode: "USD" });
+    const today = businessToday(loadReportBusinessInfo(app.db));
+    const back = (days: number) => {
+      const d = new Date(`${today}T00:00:00Z`);
+      d.setUTCDate(d.getUTCDate() - days);
+      return d.toISOString().slice(0, 10);
+    };
+    // Issued 45 days ago, due 40 days ago (31-60 overdue, 31-60 outstanding), partially paid.
+    const b1 = await add("bills", {
+      vendorSourceId: vendor.sourceId,
+      title: "Paper & Co.",
+      bill_number: "B-45",
+      issue_date: back(45),
+      due_date: back(40),
+      currency: "USD",
+      currencyCode: "USD",
+      status: "unpaid",
+      subtotal: "100.00",
+      tax: "0.00",
+      amount: "100.00",
+      category: "Supplies",
+    });
+    await add("billPayments", {
+      billSourceId: b1.sourceId,
+      vendorSourceId: vendor.sourceId,
+      amount: "20.00",
+      currencyCode: "USD",
+      date: back(5),
+      type: "Check",
+    });
+    // Issued 5 days ago, not due yet (Current overdue, 0-30 outstanding).
+    const b2 = await add("bills", {
+      vendorSourceId: vendor.sourceId,
+      title: "Paper & Co.",
+      bill_number: "B-5",
+      issue_date: back(5),
+      due_date: back(-10),
+      currency: "USD",
+      currencyCode: "USD",
+      status: "unpaid",
+      subtotal: "50.00",
+      tax: "0.00",
+      amount: "50.00",
+      category: "Supplies",
+    });
+
+    const now = runReport(app.db, "accounts-payable-aging", { asOf: today, currency: "USD" });
+    const row = now.rows.find((r) => r.label === "Paper & Co.")!;
+    const id = encodeURIComponent(vendor.sourceId);
+    expect(row.clickable).toBe(true);
+    expect(row.href).toBe(`/bills?vendor=${id}&status=unpaid&currency=USD&to=${today}`);
+    expect(row.cellHrefs).toEqual([
+      null,
+      `/bills?vendor=${id}&aging=1-30&currency=USD&to=${today}`,
+      `/bills?vendor=${id}&aging=31-60&currency=USD&to=${today}`,
+      `/bills?vendor=${id}&aging=61-90&currency=USD&to=${today}`,
+      `/bills?vendor=${id}&aging=91%2B&currency=USD&to=${today}`,
+      row.href,
+    ]);
+
+    // Following the emitted URLs against /api/bills/list returns the exact bills behind each amount.
+    const listIds = async (href: string) => {
+      const qs = href.slice(href.indexOf("?") + 1);
+      const res = await app.request("GET", `/api/bills/list?${qs}`);
+      expect(res.status).toBe(200);
+      return (res.json.data.rows as Array<{ sourceId: string }>).map((r) => r.sourceId).sort();
+    };
+    expect(await listIds(row.href!)).toEqual(
+      [String(b1.sourceId), String(b2.sourceId)].sort((a, b) => a.localeCompare(b)),
+    );
+    expect(await listIds(row.cellHrefs![2]!)).toEqual([b1.sourceId]);
+    expect(await listIds(row.cellHrefs![1]!)).toEqual([]);
+
+    // Grouped by Outstanding (days since issue date): uses issue-date from/to bounds.
+    const byIssue = runReport(app.db, "accounts-payable-aging", {
+      asOf: today,
+      currency: "USD",
+      groupBy: "outstanding",
+    });
+    const issued = byIssue.rows.find((r) => r.label === "Paper & Co.")!;
+    expect(issued.clickable).toBe(true);
+    expect(issued.cellHrefs?.[0]).toBe(
+      `/bills?vendor=${id}&status=unpaid&currency=USD&to=${today}&from=${back(30)}`,
+    );
+    expect(issued.cellHrefs?.[1]).toBe(
+      `/bills?vendor=${id}&status=unpaid&currency=USD&to=${back(31)}&from=${back(60)}`,
+    );
+    expect(issued.cellHrefs?.[3]).toBe(
+      `/bills?vendor=${id}&status=unpaid&currency=USD&to=${back(91)}`,
+    );
+    expect(await listIds(issued.cellHrefs![0]!)).toEqual([b2.sourceId]);
+    expect(await listIds(issued.cellHrefs![1]!)).toEqual([b1.sourceId]);
+
+    // Historical as-of date: no links, and explains why in footnotes.
+    const past = runReport(app.db, "accounts-payable-aging", { asOf: back(1), currency: "USD" });
+    const old = past.rows.find((r) => r.label === "Paper & Co.")!;
+    expect(old.clickable).toBeUndefined();
+    expect(old.href).toBeUndefined();
+    expect(old.cellHrefs).toBeUndefined();
+    expect(past.footnotes?.join(" ")).toContain("only when the report is as of today");
+  });
+
+  it("doesn't link a vendor with a bill payment dated after today, and says why", async () => {
+    const vendor = await add("billVendors", { name: "Paper & Co.", currencyCode: "USD" });
+    const today = businessToday(loadReportBusinessInfo(app.db));
+    const d = new Date(`${today}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + 1);
+    const tomorrow = d.toISOString().slice(0, 10);
+    const b = await add("bills", {
+      vendorSourceId: vendor.sourceId,
+      title: "Paper & Co.",
+      bill_number: "B-1",
+      issue_date: today,
+      due_date: today,
+      currency: "USD",
+      currencyCode: "USD",
+      status: "unpaid",
+      subtotal: "100.00",
+      tax: "0.00",
+      amount: "100.00",
+      category: "Supplies",
+    });
+    await add("billPayments", {
+      billSourceId: b.sourceId,
+      vendorSourceId: vendor.sourceId,
+      amount: "100.00",
+      currencyCode: "USD",
+      date: tomorrow,
+      type: "Check",
+    });
+    const r = runReport(app.db, "accounts-payable-aging", { asOf: today, currency: "USD" });
+    const row = r.rows.find((x) => x.label === "Paper & Co.")!;
+    expect(row.cells.at(-1)).toBe(100);
+    expect(row.clickable).toBeUndefined();
+    expect(row.href).toBeUndefined();
+    expect(row.cellHrefs).toBeUndefined();
+    expect(r.footnotes?.join(" ")).toContain("dated after the report date");
+  });
+
+  it("stays business-wide: refuses Accounts Payable Aging when Client Access hides clients", () => {
+    expect(() =>
+      runReport(
+        app.db,
+        "accounts-payable-aging",
+        { asOf, currency: "USD" },
+        {
+          allowClient: () => false,
+        },
+      ),
+    ).toThrow(/client access is limited/);
+  });
 });

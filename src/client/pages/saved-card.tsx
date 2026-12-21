@@ -3,7 +3,7 @@ import { formatDate, formatDateTime } from "../lib/format";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CreditCard, Landmark, RotateCw, Send } from "lucide-react";
 import { useToast } from "../components/toast";
-import { apiGet, apiSend, errorMessage } from "../lib/api";
+import { apiGet, apiSend, errorMessage, invalidateFinancialViews } from "../lib/api";
 import { useCanRequest } from "../lib/can";
 import { APP_NAME } from "../../shared/app-info";
 
@@ -238,6 +238,7 @@ export function AutoPayBar({ invoiceSourceId }: { invoiceSourceId: string }) {
       void qc.invalidateQueries({ queryKey: ["resources", "invoices"] });
       void qc.invalidateQueries({ queryKey: ["resources", "payments"] });
       void qc.invalidateQueries({ queryKey: ["resources", "clients"] });
+      void invalidateFinancialViews(qc);
     }
   }, [state?.status, qc, invoiceSourceId]);
   if (!canRead || !state || state.status === "paid") return null;
@@ -275,6 +276,7 @@ export function AutoPayBar({ invoiceSourceId }: { invoiceSourceId: string }) {
         qc.invalidateQueries({ queryKey: ["resources", "invoices"] }),
         qc.invalidateQueries({ queryKey: ["resources", "payments"] }),
         qc.invalidateQueries({ queryKey: ["resources", "clients"] }),
+        invalidateFinancialViews(qc),
       ]);
     }
   };
@@ -347,6 +349,7 @@ export function PayPalHoldBar({ invoiceSourceId }: { invoiceSourceId: string }) 
         qc.invalidateQueries({ queryKey: ["paypal-hold", invoiceSourceId] }),
         qc.invalidateQueries({ queryKey: ["resource", "invoices", invoiceSourceId] }),
         qc.invalidateQueries({ queryKey: ["resources", "payments"] }),
+        invalidateFinancialViews(qc),
       ]);
     }
   };

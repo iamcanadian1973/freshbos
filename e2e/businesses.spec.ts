@@ -452,6 +452,10 @@ test("API tokens and the MCP address belong to one business", async ({ page, bro
   await expect(tabB.getByRole("main")).toContainText(`/api/mcp/${beta}`);
   const tokenName = uniq("Beta token");
   await tabB.getByLabel("Token name").fill(tokenName);
+  // Safer defaults (#1080): expiry defaults to 90 days, and Create token waits for an explicit access level.
+  await expect(tabB.getByLabel("Expires in")).toHaveValue("90");
+  await expect(tabB.getByRole("button", { name: "Create token" })).toBeDisabled();
+  await tabB.getByRole("radio", { name: /Read-only/ }).check();
   await tabB.getByRole("button", { name: "Create token" }).click();
   await expect(tabB.getByText(`Copy your new token for "${tokenName}"`)).toBeVisible();
   await expect(tabB.getByRole("button", { name: `Revoke ${tokenName}` })).toBeVisible();
@@ -501,6 +505,20 @@ test("API tokens and the MCP address belong to one business", async ({ page, bro
   await anon.close();
 
   await owner.context.close();
+});
+
+test("a token that can't be created says why next to the form", async ({ page }) => {
+  await page.goto("/settings/mcp");
+  await page.getByLabel("Token name").fill("Example client");
+  await page.getByRole("radio", { name: /Read-only/ }).check();
+  await page.getByLabel("Expires in").selectOption("custom");
+  await page.getByLabel("Custom expiry (days)").fill("0");
+  await page.getByRole("button", { name: "Create token" }).click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "Enter a custom expiry between 1 and 3650 days.",
+  );
+  // The form is at the bottom of a long page, so a message at the top isn't seen.
+  await expect(page.getByRole("alert")).toBeInViewport({ ratio: 1 });
 });
 
 test("Backups work on the business you're in; BACKUP_TOKEN exports the business it names", async ({
