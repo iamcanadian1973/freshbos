@@ -14,6 +14,7 @@
  *
  * Only the merchant, a scrubbed description, the amount, currency and date are sent to the model.
  */
+import { JSON_LIST_SQL, jsonListParam } from "../../db/sql-lists";
 import { choice, decide } from "@tanstack/ai";
 import { eq } from "drizzle-orm";
 import type { DatabaseClient, SqliteDatabase } from "../../db/client";
@@ -93,9 +94,9 @@ export function aiConfigProblem(cfg: AiCategorizationConfig | null): string | nu
 // Categories and expenses
 // ---------------------------------------------------------------------------
 
-type CategoryOption = { key: string; sourceId: string; name: string; label: string };
+export type CategoryOption = { key: string; sourceId: string; name: string; label: string };
 
-function loadCategoryOptions(db: DatabaseClient) {
+export function loadCategoryOptions(db: DatabaseClient) {
   const rows = db.select().from(expenseCategories).all();
   const nameById = new Map<string, string>();
   for (const c of rows) if (c.sourceId && c.category) nameById.set(c.sourceId, c.category.trim());
@@ -108,6 +109,8 @@ function loadCategoryOptions(db: DatabaseClient) {
       uncategorizedIds.add(c.sourceId);
       continue;
     }
+    // Hidden (archived) categories aren't offered for new expenses, so the model never picks one.
+    if (!isActiveCategory(c)) continue;
     const parent = c.parentSourceId ? nameById.get(c.parentSourceId) : undefined;
     options.push({
       key: `c${options.length + 1}`,
@@ -117,6 +120,11 @@ function loadCategoryOptions(db: DatabaseClient) {
     });
   }
   return { options, uncategorizedIds, nameById };
+}
+
+/** A category that's offered for new expenses: not deleted (1) or hidden / archived (2). */
+export function isActiveCategory(c: { visibilityState: number | null }): boolean {
+  return (c.visibilityState ?? 0) === 0;
 }
 
 function isUncategorized(
@@ -155,13 +163,14 @@ function pendingExpenses(
   const ids = [...uncategorizedIds];
   const filters = [
     "COALESCE(e.visibility_state, 0) != 1",
-    `(e.category_source_id IS NULL OR TRIM(e.category_source_id) = ''${ids.length ? ` OR e.category_source_id IN (${ids.map(() => "?").join(",")})` : ""})`,
+    `(e.category_source_id IS NULL OR TRIM(e.category_source_id) = ''${ids.length ? ` OR e.category_source_id IN ${JSON_LIST_SQL}` : ""})`,
     "NOT EXISTS (SELECT 1 FROM ai_category_suggestions s WHERE s.expense_source_id = e.source_id)",
   ];
-  const params: unknown[] = [...ids];
+  // Lists are one JSON parameter each: Durable Object SQLite allows 100 bound parameters.
+  const params: unknown[] = ids.length ? [jsonListParam(ids)] : [];
   if (only?.length) {
-    filters.push(`e.source_id IN (${only.map(() => "?").join(",")})`);
-    params.push(...only);
+    filters.push(`e.source_id IN ${JSON_LIST_SQL}`);
+    params.push(jsonListParam(only));
   }
   return sqlite
     .prepare(
@@ -180,7 +189,7 @@ export function countPendingExpenses(deps: Deps): number {
 // Deciding
 // ---------------------------------------------------------------------------
 
-function businessContext(db: DatabaseClient) {
+export function businessContext(db: DatabaseClient) {
   const settings = readSettings(db) as Record<string, unknown>;
   const business = isRecord(settings.business) ? settings.business : {};
   return {
@@ -201,7 +210,13 @@ export async function decideCategory(
   },
   categories: CategoryOption[],
   business: { industry?: string; country?: string },
-): Promise<{ key: string; probability: number; model: string }> {
+): Promise<{
+  key: string;
+  probability: number;
+  model: string;
+  /** Every option's probability, by key (when the provider gives them). */
+  probabilities: Record<string, number>;
+}> {
   const amount = Number(input.amount);
   const criteria: Record<string, string> = {};
   for (const c of categories) criteria[c.key] = c.label;
@@ -231,6 +246,7 @@ export async function decideCategory(
     key: result.category.value,
     probability: result.category.probability,
     model: result.meta.model,
+    probabilities: { ...(result.category.probabilities as Record<string, number> | undefined) },
   };
 }
 
@@ -461,7 +477,10 @@ export function listSuggestions(
   const params: unknown[] = status === "review" ? [] : [status];
   const rows = sqlite
     .prepare(
-      `SELECT s.expense_source_id, e.vendor, e.notes, e.amount, e.currency_code, e.date, s.category_source_id, c.category AS category_name,
+      // A suggestion whose category was hidden since is shown without it: hidden categories are never suggested.
+      `SELECT s.expense_source_id, e.vendor, e.notes, e.amount, e.currency_code, e.date,
+              CASE WHEN COALESCE(c.visibility_state, 0) = 0 THEN s.category_source_id END AS category_source_id,
+              CASE WHEN COALESCE(c.visibility_state, 0) = 0 THEN c.category END AS category_name,
               s.probability, s.provider, s.model, s.status, s.error, s.created_at
        FROM ai_category_suggestions s
        JOIN expenses e ON e.source_id = s.expense_source_id
@@ -526,6 +545,13 @@ export function acceptSuggestion(
   if (!row) return false;
   const chosen = categorySourceId || row.category_source_id;
   if (!chosen) return false;
+  // The review page can send an explicit ID for a category hidden since the page loaded.
+  const category = deps.db
+    .select({ visibilityState: expenseCategories.visibilityState })
+    .from(expenseCategories)
+    .where(eq(expenseCategories.sourceId, chosen))
+    .get();
+  if (!category || !isActiveCategory(category)) return false;
   const changed = chosen !== row.category_source_id;
   const ok = applyExpenseCategory(
     deps.db,

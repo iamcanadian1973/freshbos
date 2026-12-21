@@ -5,9 +5,17 @@
  *   /reports/profit-loss?preset=lastYear&method=cash
  *   /reports/profit-loss?start=2026-03-15&end=2026-08-20&currency=EUR
  *   /reports/balance-sheet?asOf=2026-03-25
+ *   /reports/profit-loss?preset=thisYear&compare=previous-year
+ *   /reports/accounts-aging?preset=endOfLastQuarter
+ *   /reports/invoice-details?preset=lastMonth&clients=c1,c2&sort=amount&order=desc
+ *
+ * `preset` is a range preset (thisMonth, lastQuarter, thisWeek…, a bare fiscal year "2023") or, on
+ * an As Of report, an As Of preset (today, endOfLastMonth, endOfLastQuarter, endOfLastYear): see
+ * src/shared/report-presets.ts. A preset is kept by name, so a saved link stays relative to today.
  */
+import { AS_OF_PRESET_KEYS, RANGE_PRESET_KEYS } from "../../shared/report-presets";
 
-export const REPORT_PRESETS = ["thisYear", "lastYear", "allTime"] as const;
+export const REPORT_PRESETS = [...RANGE_PRESET_KEYS, ...AS_OF_PRESET_KEYS] as const;
 export type ReportPreset = (typeof REPORT_PRESETS)[number];
 
 export type ReportSearch = {
@@ -19,7 +27,52 @@ export type ReportSearch = {
   asOf?: string;
   method?: "accrual" | "cash";
   currency?: string;
+  /** Profit and Loss: compare with the previous period or the previous year. */
+  compare?: ReportCompare;
+  /** General Ledger: only this account, or sub-account as "sub:<id>" (Chart of Accounts drill-down). */
+  account?: string;
+  /** Audit Log: one record's changes, as "<resource>:<sourceId>" (an invoice's View Audit Log). */
+  record?: string;
+  /** Payments Collected: invoice payments or other income only (FreshBooks' "Payment For"). */
+  paymentFor?: ReportPaymentFor;
+  /** Time Entry Details: one team member's time (their user id), deleted members included. */
+  teamMember?: string;
+  /** Time Entry Details and Project Profitability: one project (a project's Reports tab). */
+  project?: string;
+  /** Reports with a Clients filter: the chosen clients' ids, comma-separated. */
+  clients?: string;
+  /** Reports with a Group By select: the grouping chosen (each report names its own). */
+  groupBy?: string;
+  /** Retainer Summary: the retainer client shown (#973). */
+  client?: string;
+  /** Retainer Summary: one retainer period, as "<retainerSourceId>:<periodStart>" (#973). */
+  period?: string;
+  /** Sortable headers: the column key the rows are sorted by, and which way. */
+  sort?: string;
+  order?: "asc" | "desc";
 };
+
+/**
+ * The filter params a report's Settings drawer can set (src/client/pages/reporting/report-filters.tsx),
+ * each with the pattern a value must match to be kept. A new filter adds its param here, to
+ * ReportSearch above, and to the API route and ReportInput (src/server/ops/domain-reporting.ts).
+ */
+export const REPORT_FILTER_PARAMS = {
+  compare: /^(previous-period|previous-year)$/,
+  paymentFor: /^(invoice|other-income)$/,
+  teamMember: /^[\w.@:-]{1,200}$/,
+  clients: /^[\w.-]+(,[\w.-]+){0,99}$/,
+  groupBy: /^[\w-]{1,40}$/,
+  client: /^[\w.-]{1,100}$/,
+  period: /^[\w.-]{1,100}:\d{4}-\d{2}-\d{2}$/,
+} as const satisfies Partial<Record<keyof ReportSearch, RegExp>>;
+export type ReportFilterParam = keyof typeof REPORT_FILTER_PARAMS;
+
+export const REPORT_PAYMENT_FOR = ["invoice", "other-income"] as const;
+export type ReportPaymentFor = (typeof REPORT_PAYMENT_FOR)[number];
+
+export const REPORT_COMPARE = ["previous-period", "previous-year"] as const;
+export type ReportCompare = (typeof REPORT_COMPARE)[number];
 
 const CURRENCY = /^[A-Za-z]{3}$/;
 
@@ -59,6 +112,33 @@ export function validateReportSearch(search: Record<string, unknown>): ReportSea
   if (method === "cash" || method === "accrual") out.method = method;
   const currency = str(search.currency);
   if (currency && CURRENCY.test(currency)) out.currency = currency.toUpperCase();
+  const compare = str(search.compare);
+  if (compare && (REPORT_COMPARE as readonly string[]).includes(compare))
+    out.compare = compare as ReportCompare;
+  const account = str(search.account, 100);
+  if (account && /^[\w:.-]+$/.test(account)) out.account = account;
+  const record = str(search.record, 100);
+  if (record && /^[A-Za-z]+:[\w.-]+$/.test(record)) out.record = record;
+  const paymentFor = str(search.paymentFor);
+  if (paymentFor && (REPORT_PAYMENT_FOR as readonly string[]).includes(paymentFor))
+    out.paymentFor = paymentFor as ReportPaymentFor;
+  const teamMember = str(search.teamMember, 200);
+  if (teamMember && /^[\w.@:-]+$/.test(teamMember)) out.teamMember = teamMember;
+  const project = str(search.project, 100);
+  if (project && /^[\w.-]+$/.test(project)) out.project = project;
+  const clients = str(search.clients, 4000);
+  if (clients && REPORT_FILTER_PARAMS.clients.test(clients)) out.clients = clients;
+  const groupBy = str(search.groupBy);
+  if (groupBy && REPORT_FILTER_PARAMS.groupBy.test(groupBy)) out.groupBy = groupBy;
+  const client = str(search.client, 100);
+  if (client && REPORT_FILTER_PARAMS.client.test(client)) out.client = client;
+  const reportPeriod = str(search.period, 120);
+  if (reportPeriod && REPORT_FILTER_PARAMS.period.test(reportPeriod)) out.period = reportPeriod;
+  const sort = str(search.sort, 60);
+  if (sort && /^[\w-]+$/.test(sort)) {
+    out.sort = sort;
+    out.order = str(search.order) === "desc" ? "desc" : "asc";
+  }
   return out;
 }
 

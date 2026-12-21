@@ -24,6 +24,19 @@ export type ModuleKey =
   | "apps"
   | "settings";
 
+/**
+ * What a member may do, beyond the modules they see. Those about businesses (#290) are checked in
+ * the business the member is in (src/server/ops/business.ts):
+ * - canManageMultipleBusinesses: this business's switcher lists their other businesses. Every role
+ *   has it, as in FreshBooks (anyone in several businesses switches between them); an owner can turn
+ *   it off for a member, and then this business's menu offers only itself (their membership in each
+ *   other business is that business's to manage).
+ * - canCreateBusiness: they may create a business from this one. Owners only, unless an owner gives
+ *   it to someone.
+ * - canManageBilling: reserved. Freshbos is self-hosted, with no subscription or plan to manage, so
+ *   it gates nothing and Team Members doesn't show it. It stays in the data so saved permissions and
+ *   the roles API keep their shape.
+ */
 export type CapabilityKey =
   | "canManageMultipleBusinesses"
   | "canCreateBusiness"
@@ -54,7 +67,7 @@ export const ROLE_DEFINITIONS: Record<RoleName, RolePermissionSet> = {
     label: "Owner",
     level: 100,
     description:
-      "Full administrative access to billing, businesses, bank connections, settings, team roles, reports, and all client records.",
+      "Full administrative access to businesses, bank connections, settings, team roles, reports, and all client records.",
     modules: {
       dashboard: true,
       clients: true,
@@ -157,7 +170,7 @@ export const ROLE_DEFINITIONS: Record<RoleName, RolePermissionSet> = {
       settings: false,
     },
     capabilities: {
-      canManageMultipleBusinesses: false,
+      canManageMultipleBusinesses: true,
       canCreateBusiness: false,
       canInviteTeamMembers: false,
       canEditTeamRoles: false,
@@ -198,7 +211,7 @@ export const ROLE_DEFINITIONS: Record<RoleName, RolePermissionSet> = {
       settings: false,
     },
     capabilities: {
-      canManageMultipleBusinesses: false,
+      canManageMultipleBusinesses: true,
       canCreateBusiness: false,
       canInviteTeamMembers: false,
       canEditTeamRoles: false,
@@ -218,7 +231,7 @@ export const ROLE_DEFINITIONS: Record<RoleName, RolePermissionSet> = {
     label: "Employee",
     level: 30,
     description:
-      "Standard team member: can track time, view and manage assigned projects, log expenses and upload receipts, and view assigned clients.",
+      "Standard team member: can track time on and view assigned projects, log expenses and upload receipts, and view assigned clients.",
     modules: {
       dashboard: false,
       clients: true,
@@ -239,7 +252,7 @@ export const ROLE_DEFINITIONS: Record<RoleName, RolePermissionSet> = {
       settings: false,
     },
     capabilities: {
-      canManageMultipleBusinesses: false,
+      canManageMultipleBusinesses: true,
       canCreateBusiness: false,
       canInviteTeamMembers: false,
       canEditTeamRoles: false,
@@ -280,7 +293,7 @@ export const ROLE_DEFINITIONS: Record<RoleName, RolePermissionSet> = {
       settings: false,
     },
     capabilities: {
-      canManageMultipleBusinesses: false,
+      canManageMultipleBusinesses: true,
       canCreateBusiness: false,
       canInviteTeamMembers: false,
       canEditTeamRoles: false,
@@ -296,6 +309,45 @@ export const ROLE_DEFINITIONS: Record<RoleName, RolePermissionSet> = {
     },
   },
 };
+
+/**
+ * Whether a member sees (and may add or change) every client. Roles that bill clients, approve
+ * their team's work or keep the books do (owner, admin, manager, accountant). Anyone else with the
+ * Clients module (employee) sees only the clients tied to their own work, read-only: see
+ * src/server/services/record-scope.ts.
+ */
+export function seesAllClients(perms: {
+  modules: Record<ModuleKey, boolean>;
+  capabilities: Record<CapabilityKey, boolean>;
+}): boolean {
+  const { modules, capabilities: caps } = perms;
+  return (
+    caps.canCreateInvoices ||
+    caps.canApproveTimeAndExpenses ||
+    caps.canViewAllTimeEntries ||
+    modules.invoices ||
+    modules.estimates ||
+    modules.accounting
+  );
+}
+
+/**
+ * Whether a member sees every project. Roles that see the whole team's time, approve it, bill it or
+ * keep the books do (owner, admin, manager, accountant). Employees and contractors see only the
+ * projects they're assigned to, as in FreshBooks ("Projects – only projects they're invited to").
+ */
+export function seesAllProjects(perms: {
+  modules: Record<ModuleKey, boolean>;
+  capabilities: Record<CapabilityKey, boolean>;
+}): boolean {
+  const { modules, capabilities: caps } = perms;
+  return (
+    caps.canViewAllTimeEntries ||
+    caps.canApproveTimeAndExpenses ||
+    caps.canCreateInvoices ||
+    modules.accounting
+  );
+}
 
 export const ALL_MODULE_KEYS: ModuleKey[] = [
   "dashboard",

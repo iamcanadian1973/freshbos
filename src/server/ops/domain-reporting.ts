@@ -1,15 +1,17 @@
 /**
  * Read-only views: dashboard aggregate, reports, document PDFs/HTML and the migration check.
  */
+import { withRequestCache } from "../repositories/request-cache";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { estimates, invoices } from "../../db/schema";
+import { clients, estimates, invoices } from "../../db/schema";
 import {
   AS_OF_REPORTS,
   baseReportType,
+  BUSINESS_WIDE_REPORTS,
   isIsoDate,
   KNOWN_REPORT_TYPES,
-  monthlyProfitLoss,
+  emptyUnbilledTime,
   runReport,
   summarizeUnbilledTime,
 } from "../repositories/reports";
@@ -19,13 +21,26 @@ import {
   generateClientStatementPdfBuffer,
   generateEstimatePdfBuffer,
   generateInvoicePdfBuffer,
+  generateReportPdfBuffer,
+  pdfWithFonts,
+  loadClientStatements,
   renderClientStatementHtml,
   renderEstimatePdfHtml,
   renderInvoicePdfHtml,
+  renderInvoicesPrintHtml,
 } from "../services/pdf-service";
-import { PathId } from "./domain-shared";
+import { mayRead, PathId, sessionOf } from "./domain-shared";
+import { rateLimit } from "../services/auth-store";
+import { sendEmail } from "../services/email-service";
+import { reportCsvText, reportFileName, sortReportRows } from "../../shared/report-export";
+import { assertVisible, canSeeClient, clientFilterOf, scopeOf } from "./record-scope";
+import { statementPeriodProblem } from "../../shared/client-statement";
+import { getBusinessProfile } from "../settings-store";
+import { usesQuotes } from "../../shared/document-i18n";
 import { loadDocumentLogo } from "../services/document-assets";
+import { loadProposalImages } from "../services/proposal-images";
 import { defineOp, OpError } from "./types";
+import type { OpContext } from "./types";
 
 // ---------------------------------------------------------------------------
 // Dashboard
@@ -42,20 +57,72 @@ export const DashboardInput = z.object({
 export const dashboard = defineOp({
   access: "session",
   input: DashboardInput,
-  run: ({ db }, { currency, year }) => {
-    const summary = summarizeDashboard(db, currency || undefined, { year });
-    // Profit and loss and unbilled time come from the report engine, so the dashboard
-    // matches the Profit and Loss and Time Entry Details reports (and invoicing from time).
-    const thisYear = monthlyProfitLoss(db, summary.year, summary.currency);
-    return {
-      ...summary,
-      profitAndLoss: {
-        [String(summary.year)]: thisYear,
-        [String(summary.year - 1)]: monthlyProfitLoss(db, summary.year - 1, summary.currency),
-        months: thisYear,
-      },
-      unbilledTime: summarizeUnbilledTime(db, { year }),
+  run: (ctx, { currency, year }) => {
+    const { db } = ctx;
+    // Client Access: the widgets count only the clients the member sees. Profit and loss covers
+    // the whole business, so it's left empty for them (as the Profit and Loss report is refused).
+    const allowClient = clientFilterOf(ctx);
+    // One cache for every report the widgets run (src/server/repositories/request-cache.ts).
+    // Profit and loss comes from the report engine (in summarizeDashboard), and unbilled time
+    // too, so the dashboard matches the Profit and Loss and Time Entry Details reports.
+    // Each figure only when the member could open its source themselves (Team Members → their
+    // modules and View All Financial Reports): the aggregate never shows what those routes refuse.
+    const sees = {
+      clients: mayRead(ctx, "/api/resources/clients"),
+      invoices: mayRead(ctx, "/api/resources/invoices"),
+      estimates: mayRead(ctx, "/api/resources/estimates"),
+      payments: mayRead(ctx, "/api/resources/payments"),
+      expenses: mayRead(ctx, "/api/expenses"),
+      profitAndLoss: mayRead(ctx, "/api/reports/profit-loss"),
+      unbilledTime: mayRead(ctx, "/api/resources/timeEntries"),
+      bankConnections: mayRead(ctx, "/api/resources/bankConnections"),
+      resources: mayRead(ctx, "/api/import/freshbooks"),
     };
+    return withRequestCache(db, () =>
+      summarizeDashboard(db, currency || undefined, { year, allowClient, sees }),
+    );
+  },
+});
+
+export const UnbilledTimeInput = z.object({
+  /** Fiscal year (by the year it starts in); omit for all time. */
+  year: z.number().int().min(1900).max(9999).optional(),
+  /** The currency of `billableAmount` (default: the business's base currency). */
+  currency: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z]{0,10}$/)
+    .optional(),
+  /** A date range (YYYY-MM-DD, inclusive) instead of a fiscal year (#565). */
+  start: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+  end: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+});
+
+/**
+ * GET /api/dashboard/unbilled-time?year=: the dashboard's Unbilled Time card alone. The same figure
+ * as `unbilledTime` in GET /api/dashboard, without the rest of that aggregate (its profit and loss
+ * months cost about a second in large books, #530).
+ */
+export const dashboardUnbilledTime = defineOp({
+  access: "session",
+  input: UnbilledTimeInput,
+  run: (ctx, { year, currency, start, end }) => {
+    const { db } = ctx;
+    const allowClient = clientFilterOf(ctx);
+    const options = { year, start, end, currency: currency || undefined };
+    // Only for members who can open time entries (Team Members → Time Tracking or Projects).
+    const sees = mayRead(ctx, "/api/resources/timeEntries");
+    return withRequestCache(db, () => ({
+      unbilledTime: sees
+        ? summarizeUnbilledTime(db, allowClient ? { ...options, allowClient } : options)
+        : emptyUnbilledTime(db, options.currency),
+    }));
   },
 });
 
@@ -73,24 +140,155 @@ export const ReportInput = z.object({
   /** "accrual" (default) or "cash". */
   method: reportParam,
   asOf: reportParam,
+  /** Profit and Loss: "previous-period" or "previous-year". */
+  compare: reportParam,
+  /** General Ledger: only this account (its source id), or a sub-account as "sub:<id>". */
+  account: z.string().max(300).optional(),
+  /** Audit Log: one record's changes, as "<resource>:<sourceId>". */
+  record: z.string().max(120).optional(),
+  /** Payments Collected: "invoice" or "other-income" (FreshBooks' Payment For). */
+  paymentFor: reportParam,
+  /** Time Entry Details: one team member's time (their user id, #588). */
+  teamMember: z.string().max(200).optional(),
+  /** Time Entry Details and Project Profitability: one project's source id. */
+  project: z.string().max(100).optional(),
+  /** Reports with a Clients filter (#962): client ids, comma-separated. */
+  clients: z.string().max(4000).optional(),
+  /** Reports with a Group By select (#962). */
+  groupBy: reportParam,
+  /** Retainer Summary (#973): the retainer client shown. */
+  client: z.string().max(100).optional(),
+  /** Retainer Summary (#973): one period, as "<retainerSourceId>:<periodStart>". */
+  period: z.string().max(120).optional(),
+  /** Audit Log: the previous page's `nextCursor`, for older events. */
+  cursor: z.string().max(300).optional(),
 });
+
+/** Runs one report for the caller: the checks GET /api/reports/:type and Send… share. */
+function runReportFor(
+  ctx: OpContext,
+  type: string,
+  params: Omit<z.infer<typeof ReportInput>, "type">,
+) {
+  const { db } = ctx;
+  if (!KNOWN_REPORT_TYPES.has(baseReportType(type)))
+    throw new OpError(404, `Unknown report type: ${type}`);
+  const allowClient = clientFilterOf(ctx);
+  if (allowClient && BUSINESS_WIDE_REPORTS.has(baseReportType(type)))
+    throw new OpError(403, "This report covers every client, and your client access is limited");
+  for (const key of ["start", "end", "asOf"] as const) {
+    const value = params[key]?.trim();
+    if (value && !isIsoDate(value)) throw new OpError(400, `${key} must be a date (YYYY-MM-DD)`);
+  }
+  const start = params.start?.trim();
+  const end = (params.end || params.asOf)?.trim();
+  // Point-in-time reports ignore the start date.
+  if (start && end && start > end && !AS_OF_REPORTS.has(baseReportType(type)))
+    throw new OpError(400, "The start date must be on or before the end date");
+  // Members who see only their own time see only that in Time Entry Details (#588).
+  const scope = scopeOf(ctx);
+  const ownTime =
+    scope.timeEntries === "own"
+      ? { ownerIds: scope.ownerIds, managedProjectIds: scope.managedProjectIds }
+      : null;
+  // Members who see only their own expenses see only those (and their own trips).
+  const ownExpenses = scope.expenses === "own" ? { ownerIds: scope.ownerIds } : null;
+  return withRequestCache(db, () =>
+    runReport(db, type, params, { allowClient, ownTime, ownExpenses }),
+  );
+}
 
 export const report = defineOp({
   access: "session",
   input: ReportInput,
-  run: ({ db }, { type, ...params }) => {
-    if (!KNOWN_REPORT_TYPES.has(baseReportType(type)))
-      throw new OpError(404, `Unknown report type: ${type}`);
-    for (const key of ["start", "end", "asOf"] as const) {
-      const value = params[key]?.trim();
-      if (value && !isIsoDate(value)) throw new OpError(400, `${key} must be a date (YYYY-MM-DD)`);
+  run: (ctx, { type, ...params }) => runReportFor(ctx, type, params),
+});
+
+export const ReportSendInput = ReportInput.omit({ cursor: true }).extend({
+  /** Who it goes to: one address or several, comma-separated. */
+  to: z.string().trim().min(1).max(5000),
+  cc: z.string().max(5000).optional(),
+  subject: z.string().max(1000).optional(),
+  message: z.string().max(20_000).optional(),
+  /** The attachment: the report as a PDF, or as the CSV Export for Excel downloads. */
+  format: z.enum(["pdf", "csv"]),
+  /** The sorted column (a column key) and direction, as on screen. */
+  sort: z.string().max(60).optional(),
+  order: z.enum(["asc", "desc"]).optional(),
+});
+
+/** Audit Log pages read for one emailed report (its CSV export reads them all too). */
+const MAX_SEND_PAGES = 200;
+
+/**
+ * POST /api/reports/:type/send (#962): More Actions → Send…, emailing the report (its period,
+ * filters and sort) as a PDF or CSV attachment through Settings → Email. FreshBooks: "Send…" on
+ * every report (https://support.freshbooks.com/hc/en-us/articles/227478548). Anyone who may view
+ * the report may send it (the route has the report's permission, src/shared/api-permissions.ts),
+ * within the hourly email limit every send shares.
+ */
+export const sendReport = defineOp({
+  access: "session",
+  input: ReportSendInput,
+  run: async (ctx, { type, to, cc, subject, message, format, sort, order, ...params }) => {
+    const auth = sessionOf(ctx);
+    if (!rateLimit(ctx.sqlite, `email-send:${auth.userSourceId}`, 60, 60 * 60 * 1000))
+      throw new OpError(429, "Too many emails sent. Try again later.");
+    const first = runReportFor(ctx, type, params);
+    let rows = first.rows;
+    // The Audit Log comes a page at a time: the email has every event of the period.
+    let cursor = first.nextCursor;
+    for (let page = 0; cursor && page < MAX_SEND_PAGES; page++) {
+      const next = runReportFor(ctx, type, { ...params, cursor });
+      rows = rows.concat(next.rows);
+      cursor = next.nextCursor;
     }
-    const start = params.start?.trim();
-    const end = (params.end || params.asOf)?.trim();
-    // Point-in-time reports ignore the start date.
-    if (start && end && start > end && !AS_OF_REPORTS.has(baseReportType(type)))
-      throw new OpError(400, "The start date must be on or before the end date");
-    return runReport(db, type, params);
+    const sortIndex = sort ? first.columns.findIndex((c) => c.key === sort) : -1;
+    if (sortIndex >= 0) rows = sortReportRows(rows, sortIndex, order ?? "asc");
+    // Past the limit, the email says what was left out rather than stopping quietly (#976).
+    const footnotes = cursor
+      ? [
+          ...(first.footnotes ?? []),
+          `Only the newest ${rows.length.toLocaleString("en-US")} events are included. Send a shorter date range for the older ones.`,
+        ]
+      : first.footnotes;
+    const shown = { ...first, rows, footnotes, nextCursor: undefined };
+    const asOf = AS_OF_REPORTS.has(baseReportType(type));
+    const filename = reportFileName(shown, format, { asOf });
+    const bytes =
+      format === "csv"
+        ? new TextEncoder().encode(reportCsvText(shown))
+        : await pdfWithFonts(() => generateReportPdfBuffer(ctx.db, shown));
+    if (!bytes) throw new OpError(500, "Couldn't create the report PDF. Nothing was sent.");
+    const periodText = shown.dateRangeLabel ?? `${shown.period.start} – ${shown.period.end}`;
+    // sendEmail throws EmailNotConfiguredError (503), EmailValidationError (400) or
+    // EmailDeliveryError (502); executeOp keeps those statuses.
+    const sent = await sendEmail(ctx.db, {
+      entityType: "report",
+      entitySourceId: baseReportType(type),
+      toEmail: to,
+      ccEmail: cc?.trim() || null,
+      subject:
+        subject?.trim() ||
+        [shown.companyName, `${shown.title} ${periodText}`].filter(Boolean).join(" - "),
+      body: message ?? "",
+      attachPdf: false,
+      fileAttachments: [
+        {
+          filename,
+          mediaType: format === "csv" ? "text/csv" : "application/pdf",
+          buffer: Buffer.from(bytes),
+        },
+      ],
+    });
+    ctx.services.recordEvent("reports.send", "domain-api", {
+      userSourceId: auth.userSourceId,
+      reportType: baseReportType(type),
+      title: shown.title,
+      format,
+      subject: sent.subject,
+    });
+    return { ok: true as const, data: sent };
   },
 });
 
@@ -100,7 +298,8 @@ export const report = defineOp({
 
 export type DocumentResult =
   | { kind: "pdf"; bytes: Uint8Array; filename: string }
-  | { kind: "html"; html: string; csp: string };
+  | { kind: "html"; html: string; csp: string }
+  | { kind: "json"; data: unknown };
 
 export const DocumentInput = z.object({
   sourceId: PathId,
@@ -113,14 +312,27 @@ export const DocumentInput = z.object({
 /** A plain Uint8Array copy (not a Node Buffer view into a shared pool) so it crosses Workers RPC cleanly. */
 const toBytes = (buf: Uint8Array) => new Uint8Array(buf);
 
+/** Client Access: a document of a client the member can't see answers 404. */
+function assertDocumentClientVisible(ctx: OpContext, kind: "invoice" | "estimate", id: string) {
+  const row =
+    kind === "invoice"
+      ? (ctx.db.select().from(invoices).where(eq(invoices.sourceId, id)).get() ??
+        ctx.db.select().from(invoices).where(eq(invoices.invoiceNumber, id)).get())
+      : (ctx.db.select().from(estimates).where(eq(estimates.sourceId, id)).get() ??
+        ctx.db.select().from(estimates).where(eq(estimates.estimateNumber, id)).get());
+  if (row && !canSeeClient(ctx, row.clientSourceId))
+    throw new OpError(404, kind === "invoice" ? "Invoice not found" : "Estimate not found");
+}
+
 export const invoiceDocument = defineOp({
   access: "session",
   input: DocumentInput,
-  run: async ({ db, storage }, { sourceId, binary, print }): Promise<DocumentResult> => {
+  run: async (ctx, { sourceId, binary, print }): Promise<DocumentResult> => {
+    const { db, storage } = ctx;
+    assertDocumentClientVisible(ctx, "invoice", sourceId);
     if (binary) {
-      const pdf = generateInvoicePdfBuffer(db, sourceId, {
-        logo: await loadDocumentLogo(db, storage),
-      });
+      const logo = await loadDocumentLogo(db, storage);
+      const pdf = await pdfWithFonts(() => generateInvoicePdfBuffer(db, sourceId, { logo }));
       if (!pdf) throw new OpError(404, "Invoice not found");
       const inv =
         db.select().from(invoices).where(eq(invoices.sourceId, sourceId)).get() ??
@@ -137,22 +349,44 @@ export const invoiceDocument = defineOp({
   },
 });
 
+/** Up to 50 invoices on one printable page (Invoices → Bulk Actions → Print, as in FreshBooks). */
+export const InvoicesPrintInput = z.object({
+  sourceIds: z.array(PathId).min(1).max(50),
+  print: z.boolean().optional(),
+});
+
+export const invoicesPrintDocument = defineOp({
+  access: "session",
+  input: InvoicesPrintInput,
+  run: async (ctx, { sourceIds, print }): Promise<DocumentResult> => {
+    for (const id of sourceIds) assertDocumentClientVisible(ctx, "invoice", id);
+    const html = renderInvoicesPrintHtml(ctx.db, sourceIds, { print: Boolean(print) });
+    if (!html) throw new OpError(404, "Invoice not found");
+    return { kind: "html", html, csp: DOCUMENT_CSP };
+  },
+});
+
 export const estimateDocument = defineOp({
   access: "session",
   input: DocumentInput,
-  run: async ({ db, storage }, { sourceId, binary, print }): Promise<DocumentResult> => {
+  run: async (ctx, { sourceId, binary, print }): Promise<DocumentResult> => {
+    const { db, storage } = ctx;
+    assertDocumentClientVisible(ctx, "estimate", sourceId);
     if (binary) {
-      const pdf = generateEstimatePdfBuffer(db, sourceId, {
-        logo: await loadDocumentLogo(db, storage),
-      });
-      if (!pdf) throw new OpError(404, "Estimate not found");
       const est =
         db.select().from(estimates).where(eq(estimates.sourceId, sourceId)).get() ??
         db.select().from(estimates).where(eq(estimates.estimateNumber, sourceId)).get();
+      const options = {
+        logo: await loadDocumentLogo(db, storage),
+        proposalImages: est ? await loadProposalImages(db, storage, est.sourceId) : null,
+      };
+      const pdf = await pdfWithFonts(() => generateEstimatePdfBuffer(db, sourceId, options));
+      if (!pdf) throw new OpError(404, "Estimate not found");
       return {
         kind: "pdf",
         bytes: toBytes(pdf),
-        filename: `Estimate-${est?.estimateNumber || sourceId}.pdf`,
+        // "Quote-…" for an English (UK) account (#514).
+        filename: `${usesQuotes(getBusinessProfile(db).locale) ? "Quote" : "Estimate"}-${est?.estimateNumber || sourceId}.pdf`,
       };
     }
     const html = renderEstimatePdfHtml(db, sourceId, { print: Boolean(print) });
@@ -164,21 +398,50 @@ export const estimateDocument = defineOp({
 export const StatementInput = DocumentInput.extend({
   start: z.string().max(40).optional(),
   end: z.string().max(40).optional(),
+  /** ?format=json: the statement's figures and rows, as the app's Statement modal shows them. */
+  json: z.boolean().optional(),
 });
 
 export const clientStatement = defineOp({
   access: "session",
   input: StatementInput,
-  run: async (
-    { db, storage },
-    { sourceId, binary, print, start, end },
-  ): Promise<DocumentResult> => {
+  run: async (ctx, { sourceId, binary, print, start, end, json }): Promise<DocumentResult> => {
+    const { db, storage } = ctx;
+    // A statement lists the client's invoices and payments: it needs those modules, not just
+    // Clients (an employee sees clients they work with, never their billing). Invoices is the one
+    // that matters: it already opens payments for reading (an invoice shows its payments, see
+    // RESOURCE_MODULES in api-permissions.ts), while Payments alone never opens invoices. So a
+    // Payments-only member can't use a statement to list invoices they can't see (#968).
+    const { modules } = sessionOf(ctx).member.permissions;
+    if (!modules.invoices) {
+      throw new OpError(403, "Statements list invoices and payments, which your role can't view");
+    }
+    const periodProblem = statementPeriodProblem(start, end);
+    if (periodProblem) throw new OpError(400, periodProblem);
+    assertVisible(
+      ctx,
+      "clients",
+      db.select().from(clients).where(eq(clients.sourceId, sourceId)).get(),
+    );
+    if (json) {
+      const client = db.select().from(clients).where(eq(clients.sourceId, sourceId)).get();
+      if (!client) throw new OpError(404, "Client not found");
+      const currency = (
+        client.currencyCode ||
+        getBusinessProfile(db).currency ||
+        "USD"
+      ).toUpperCase();
+      // The client's currency, plus a statement for each other currency they were billed in.
+      const [main, ...otherCurrencies] = loadClientStatements(db, client.sourceId, currency, {
+        start,
+        end,
+      });
+      return { kind: "json", data: { ...main, otherCurrencies } };
+    }
     if (binary) {
-      const pdf = generateClientStatementPdfBuffer(
-        db,
-        sourceId,
-        { start, end },
-        { logo: await loadDocumentLogo(db, storage) },
+      const logo = await loadDocumentLogo(db, storage);
+      const pdf = await pdfWithFonts(() =>
+        generateClientStatementPdfBuffer(db, sourceId, { start, end }, { logo }),
       );
       if (!pdf) throw new OpError(404, "Client not found");
       return { kind: "pdf", bytes: toBytes(pdf), filename: `Statement-${sourceId}.pdf` };

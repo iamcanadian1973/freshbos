@@ -17,6 +17,9 @@ import { APP_NAME } from "../../shared/app-info";
 import { apiGet, apiSend, errorMessage, useResourceList } from "../lib/api";
 import type { GenericRow } from "../lib/api";
 import { Loading } from "../components/ui";
+import { FreeTextCombobox } from "../components/inputs";
+import type { Option } from "../components/inputs";
+import { EXPENSE_CATEGORY_CHANGE_KEYS } from "../lib/expense-query-keys";
 import { useToast } from "../components/toast";
 
 type ProviderInfo = {
@@ -40,6 +43,7 @@ type AiStatus = {
   lastError: { message: string; at: string } | null;
   providers: ProviderInfo[];
   workersAiAvailable: boolean;
+  workersAiProblem?: string | null;
 };
 
 type AiSettings = {
@@ -158,6 +162,10 @@ export function AiSettingsPage() {
 
   const providers = statusQuery.data?.providers ?? [];
   const info = providers.find((p) => p.id === provider);
+  const modelOptions: Option[] = useMemo(
+    () => (info?.models ?? []).map((m) => ({ value: m, label: m })),
+    [info?.models],
+  );
   const keySaved =
     Boolean(settingsQuery.data?.apiKeySet) && settingsQuery.data?.provider === provider;
 
@@ -166,7 +174,8 @@ export function AiSettingsPage() {
     for (const c of categoriesQuery.data ?? []) {
       const id = String(c.sourceId ?? "");
       const name = String((c as Record<string, unknown>).category ?? c.title ?? "");
-      if (id && name && (c as Record<string, unknown>).visibilityState !== 1)
+      // Hidden (archived) and deleted categories aren't offered for expenses.
+      if (id && name && Number((c as Record<string, unknown>).visibilityState ?? 0) === 0)
         list.push({ id, name });
     }
     return list.sort((a, b) => a.name.localeCompare(b.name));
@@ -177,7 +186,9 @@ export function AiSettingsPage() {
       qc.invalidateQueries({ queryKey: STATUS_KEY }),
       qc.invalidateQueries({ queryKey: SUGGESTIONS_KEY }),
       qc.invalidateQueries({ queryKey: ["settings"] }),
-      qc.invalidateQueries({ queryKey: ["resources", "expenses"] }),
+      // A run or a review changes expense categories: the expense lists, the dashboard and the
+      // rule-based categorizer's stats (Apps → Expense Auto-Categorizer) all read them.
+      ...EXPENSE_CATEGORY_CHANGE_KEYS.map((queryKey) => qc.invalidateQueries({ queryKey })),
       qc.invalidateQueries({ queryKey: ["receipt-scan-status"] }),
     ]);
 
@@ -390,21 +401,16 @@ export function AiSettingsPage() {
             </select>
           </label>
           {info ? (
-            <label style={{ display: "grid", gap: 4, fontSize: 13 }}>
-              <span>Model</span>
-              <input
-                className="input"
-                list="ai-models"
+            <div style={{ display: "grid", gap: 4, fontSize: 13 }}>
+              <label htmlFor="ai-model">Model</label>
+              <FreeTextCombobox
+                id="ai-model"
                 placeholder={info.defaultModel}
                 value={model}
-                onChange={(e) => setModel(e.target.value)}
+                options={modelOptions}
+                onChange={(v) => setModel(v)}
               />
-              <datalist id="ai-models">
-                {info.models.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            </label>
+            </div>
           ) : null}
         </div>
 
@@ -433,7 +439,11 @@ export function AiSettingsPage() {
             key needed. Cloudflare&apos;s own Clef models work out of the box. Third-party models on
             Workers AI (such as <code>typesafe/jev-1.14.0</code>) are billed through AI Gateway and
             need AI Gateway credits.
-            {status && !status.workersAiAvailable ? " This Worker has no AI binding." : ""}
+          </p>
+        ) : null}
+        {provider === "cloudflare" && status && !status.workersAiAvailable ? (
+          <p className="notice warn" role="status" style={{ margin: 0, fontSize: 13 }}>
+            {status.workersAiProblem ?? "This Worker has no AI binding."}
           </p>
         ) : null}
 
@@ -513,7 +523,9 @@ export function AiSettingsPage() {
                 <table className="tbl" style={{ fontSize: 13, textAlign: "left" }}>
                   <thead>
                     <tr>
-                      <th />
+                      <th>
+                        <span className="sr-only">Correct</span>
+                      </th>
                       <th>Merchant</th>
                       <th>Your category</th>
                       <th>Model</th>
@@ -525,9 +537,9 @@ export function AiSettingsPage() {
                       <tr key={idx}>
                         <td>
                           {i.correct ? (
-                            <Check size={14} color="#36a902" />
+                            <Check size={14} color="var(--success)" aria-label="Correct" />
                           ) : (
-                            <X size={14} color="#c0392b" />
+                            <X size={14} color="var(--danger)" aria-label="Wrong" />
                           )}
                         </td>
                         <td>{i.vendor}</td>
@@ -815,7 +827,9 @@ export function AiSettingsPage() {
                     <th style={{ textAlign: "right" }}>Amount</th>
                     <th>Category</th>
                     <th style={{ textAlign: "right" }}>Sure</th>
-                    <th />
+                    <th>
+                      <span className="sr-only">Actions</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>

@@ -6,6 +6,7 @@ import { fromMinor, toMinor } from "../../../shared/business";
 import { ApiError, apiGet, apiSend } from "../../lib/api";
 import type { ClientRow, ExpenseRow, GenericRow, Raw } from "../../lib/api";
 import { entryHours } from "../../../shared/time-rates";
+import { useCanRead } from "../../lib/can";
 
 /** Project list/detail rows include these columns from the projects table. */
 type ProjectCols = {
@@ -78,6 +79,31 @@ export function projectBudgetSeconds(p: GenericRow): number {
 
 export function projectBilledAmount(p: GenericRow): number {
   return firstNumber(cols(p).billedAmount, raw(p).billed_amount);
+}
+
+/**
+ * What's billed on the project's invoices, in each invoice's own currency (#682): a project that
+ * moved to a client in another currency keeps its earlier invoices in theirs. Falls back to the
+ * single total in `currency` for a project the server hasn't totalled by currency yet.
+ */
+export function projectBilledByCurrency(
+  p: GenericRow,
+  currency: string,
+): Array<{ currency: string; amount: number }> {
+  const by = raw(p).billed_by_currency;
+  if (by && typeof by === "object" && !Array.isArray(by)) {
+    const out = Object.entries(by as Record<string, unknown>)
+      .map(([code, amount]) => ({ currency: code, amount: Number(amount) || 0 }))
+      .filter((r) => r.amount !== 0);
+    // The project's own currency first.
+    return out.sort(
+      (a, b) =>
+        Number(b.currency === currency.toUpperCase()) -
+          Number(a.currency === currency.toUpperCase()) || a.currency.localeCompare(b.currency),
+    );
+  }
+  const total = projectBilledAmount(p);
+  return total ? [{ currency, amount: total }] : [];
 }
 
 export function projectLoggedSeconds(p: GenericRow): number {
@@ -153,51 +179,10 @@ export function entryDate(e: GenericRow): string {
   ).slice(0, 10);
 }
 
-/** Expense list rows (GET /api/expenses) carry these columns too. */
-type ExpenseCols = ExpenseRow & {
-  project_source_id?: string | null;
-  invoice_source_id?: string | null;
-  markup_percent?: string | null;
-};
+/** A project's billable expenses as invoice lines (shared with the server). */
+export { billableExpenseLines } from "../../../shared/project-expenses";
 
-/**
- * One invoice line per unbilled billable expense of the project in the invoice currency: the
- * expense total plus its markup. The server marks each expense billed when the invoice is created.
- */
-export function billableExpenseLines(
-  expenses: ExpenseRow[],
-  projectSourceId: string,
-  currency: string,
-) {
-  const rows = (expenses as ExpenseCols[]).filter(
-    (e) =>
-      String(e.project_source_id ?? "") === projectSourceId &&
-      Boolean(e.billable) &&
-      Number(e.visibility_state ?? 0) === 0 &&
-      Number(e.status ?? 0) < 2 &&
-      !e.invoice_source_id,
-  );
-  const inCurrency = rows.filter(
-    (e) => String(e.currency_code ?? currency).toUpperCase() === currency.toUpperCase(),
-  );
-  const lines = inCurrency.map((e) => {
-    const markup = Number(e.markup_percent ?? 0) || 0;
-    const total = fromMinor(Math.round(toMinor(e.amount ?? 0) * (1 + markup / 100)));
-    return {
-      name: e.vendor || e.category_name || "Expense",
-      description: [e.date, e.notes, markup > 0 ? `incl. ${markup}% markup` : ""]
-        .filter(Boolean)
-        .join(" · "),
-      qty: 1,
-      unitCost: total,
-      modernTimeEntries: [] as string[],
-      expenseSourceId: String(e.source_id ?? e.sourceId ?? ""),
-    };
-  });
-  return { lines, otherCurrency: rows.length - inCurrency.length };
-}
-
-/** Exact hours for an invoice line (4 decimals = sub-second precision), so the amount matches the logged time. */
+/** Exact hours for an invoice line (6 decimals, as a line quantity), so the amount matches the logged time. */
 export const lineHours = entryHours;
 
 /** Result of the generate_invoice action (src/server/repositories/resources.ts generateInvoiceFromTime). */
@@ -206,7 +191,15 @@ export type GenerateInvoiceResult = {
   error?: string;
   code?: string;
   invoiceSourceId?: string;
-  alreadyBilled?: Array<{ projectSourceId: string; title: string; billedAmount: string }>;
+  /** Project invoices: the billable expenses added, and those left off (another currency). */
+  expensesAdded?: number;
+  expensesOtherCurrency?: number;
+  alreadyBilled?: Array<{
+    projectSourceId: string;
+    title: string;
+    billedAmount: string;
+    currencyCode?: string;
+  }>;
   preview?: {
     clientSourceId: string | null;
     currencyCode: string;
@@ -221,7 +214,22 @@ export type GenerateInvoiceResult = {
       rateSource: string;
       modernTimeEntries: string[];
     }>;
-    alreadyBilled: Array<{ projectSourceId: string; title: string; billedAmount: string }>;
+    alreadyBilled: Array<{
+      projectSourceId: string;
+      title: string;
+      billedAmount: string;
+      currencyCode?: string;
+    }>;
+    /** The other lines the invoice would get: the project's or client's billable expenses. */
+    extraLines?: Array<{
+      name: string;
+      description: string;
+      qty: number;
+      unitCost: number;
+      expenseSourceId?: string;
+    }>;
+    /** With skipUnrated: the time left out for having no hourly rate. */
+    unratedCount?: number;
   };
 };
 
@@ -252,7 +260,6 @@ export async function runGenerateInvoice(
  * The server marks the time billed and links it to the invoice in the same request.
  */
 export function useProjectInvoicing(opts: {
-  clients: ClientRow[] | undefined;
   services?: GenericRow[] | undefined;
   baseCurrency: string;
   today: string;
@@ -260,7 +267,10 @@ export function useProjectInvoicing(opts: {
 }) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
-  const { clients, baseCurrency, toast } = opts;
+  const { baseCurrency, toast } = opts;
+  // Members who can't read clients (a contractor or employee who manages the project) skip the
+  // lookup: the server checks the client and bills in its currency then.
+  const canReadClients = useCanRead()("/api/clients/pick");
 
   const generate = useCallback(
     async (project: GenericRow, _projectEntries?: GenericRow[]): Promise<string | null> => {
@@ -270,29 +280,25 @@ export function useProjectInvoicing(opts: {
         toast("Assign a client to this project before invoicing it.", "error");
         return null;
       }
-      if (!(clients ?? []).some((c) => c.sourceId === clientId)) {
+      const client = canReadClients
+        ? (
+            await apiGet<{ data: ClientRow[] }>(
+              `/api/clients/pick?ids=${encodeURIComponent(clientId)}`,
+            )
+          ).data[0]
+        : undefined;
+      if (canReadClients && !client) {
         toast(
           "This project's client no longer exists. Edit the project and choose a client.",
           "error",
         );
         return null;
       }
-      const client = (clients ?? []).find((c) => c.sourceId === clientId)!;
-      const currency = client.currencyCode || baseCurrency;
+      const currency = client ? client.currencyCode || baseCurrency : null;
 
-      // The project's unbilled billable expenses go on the same invoice (in the invoice currency).
-      let expenseLines: ReturnType<typeof billableExpenseLines>;
-      try {
-        const res = await apiGet<{ data: ExpenseRow[] }>("/api/expenses");
-        expenseLines = billableExpenseLines(res.data ?? [], project.sourceId, currency);
-      } catch (err) {
-        toast(
-          `Could not load the project's expenses: ${err instanceof Error ? err.message : String(err)}`,
-          "error",
-        );
-        return null;
-      }
-      const body = { currencyCode: currency, extraLines: expenseLines.lines };
+      // The server adds the project's unbilled billable expenses (in the invoice currency) to the
+      // same invoice, from every expense on the project.
+      const body = { ...(currency ? { currencyCode: currency } : {}), includeExpenses: true };
 
       setBusy(true);
       try {
@@ -300,7 +306,7 @@ export function useProjectInvoicing(opts: {
         if (!res.ok && res.code === "already_billed") {
           const a = res.alreadyBilled?.[0];
           const ok = window.confirm(
-            `"${a?.title || title}" has already been billed ${a?.billedAmount ?? ""} ${currency}. Bill the full flat rate again?`,
+            `"${a?.title || title}" has already been billed ${a?.billedAmount ?? ""}${a?.currencyCode || currency ? ` ${a?.currencyCode || currency}` : ""}. Bill the full flat rate again?`,
           );
           if (!ok) return null;
           res = await runGenerateInvoice("projects", project.sourceId, { ...body, rebill: true });
@@ -309,8 +315,8 @@ export function useProjectInvoicing(opts: {
           toast(res.error || "Could not create the invoice.", "error");
           return null;
         }
-        const n = expenseLines.lines.length;
-        const skipped = expenseLines.otherCurrency;
+        const n = res.expensesAdded ?? 0;
+        const skipped = res.expensesOtherCurrency ?? 0;
         toast(
           `Draft invoice created for ${title}${n ? ` with ${n} billable expense${n === 1 ? "" : "s"}` : ""}` +
             (skipped
@@ -332,7 +338,7 @@ export function useProjectInvoicing(opts: {
         await qc.invalidateQueries({ queryKey: ["dashboard"] });
       }
     },
-    [clients, baseCurrency, toast, qc],
+    [canReadClients, baseCurrency, toast, qc],
   );
 
   return { generate, busy };

@@ -7,6 +7,7 @@ import { z } from "zod";
 import { splitSqlStatements } from "../../db/d1-adapter";
 import type { SqliteDatabase } from "../../db/d1-adapter";
 import { RESTORE_POINTS_TABLE } from "../backups/restore-points";
+import { OFFSITE_TABLES } from "../offsite/store";
 import { CLIENT_PORTAL_TABLES } from "../services/client-portal-store";
 import { defineOp, OpError } from "./types";
 
@@ -113,7 +114,8 @@ export const seedSql = defineOp({
 });
 
 /**
- * Tables a backup leaves out: sign-in sessions and one-time tokens (including OAuth states) expire
+ * Tables a backup leaves out, and a restore never writes (src/server/ops/admin-restore.ts drops
+ * them from the plan, so a hand-made backup file can't put rows in them): sign-in sessions and one-time tokens (including OAuth states) expire
  * anyway and are not data. Connected MCP apps (OAuth clients, consents and tokens) and the token
  * signing keys are left out too: apps connect again after a restore.
  */
@@ -127,7 +129,7 @@ const OAUTH_TABLES = [
   "oauth_refresh_token",
   "oauth_client_assertion",
 ];
-const EXPORT_EXCLUDED_TABLES = new Set([
+export const BACKUP_EXCLUDED_TABLES: ReadonlySet<string> = new Set([
   "auth_sessions",
   "auth_session",
   "auth_verification",
@@ -137,6 +139,13 @@ const EXPORT_EXCLUDED_TABLES = new Set([
   ...OAUTH_TABLES,
   // Restore point bookmarks belong to this Durable Object only.
   RESTORE_POINTS_TABLE,
+  // Off-site backups (#911): where this install copies to, with its sealed secrets. A restore
+  // mustn't point another install at the same bucket.
+  ...OFFSITE_TABLES,
+  // Web Push: the VAPID private key and the devices subscribed to it. Devices subscribe again after a restore.
+  "web_push_keys",
+  "push_subscriptions",
+  "notification_pushes",
 ]);
 
 export const ExportTableInput = z.object({
@@ -146,8 +155,16 @@ export const ExportTableInput = z.object({
   limit: z.number().int().min(1).max(2000).default(500),
 });
 
+/**
+ * Rows a backup leaves out (and a restore neither replaces nor writes): the sign-in secret
+ * business #1 had before the directory, which the directory took over and signs every business's
+ * sessions with. A SQL condition on the table's rows.
+ */
+export const backupRowWhere = (table: string) =>
+  table === "app_meta" ? `"key" IS NOT 'better_auth_secret'` : "1";
+
 function exportableTables(sqlite: SqliteDatabase): string[] {
-  return appTables(sqlite).filter((name) => !EXPORT_EXCLUDED_TABLES.has(name));
+  return appTables(sqlite).filter((name) => !BACKUP_EXCLUDED_TABLES.has(name));
 }
 
 /** A page of exported rows stops near this size, so pages of 1 MB file chunks stay small. */
@@ -156,15 +173,20 @@ const EXPORT_PAGE_BYTES = 8 * 1024 * 1024;
 /** GET-like listing for backups: every exportable table with its row count. */
 export const exportTables = defineOp({
   access: "admin",
-  run: ({ sqlite }) => listExportTables(sqlite),
+  backupToken: true,
+  run: async ({ sqlite, services }) => {
+    // The members' sign-in data lives in the directory: bring it into the backup.
+    await services.identity.mirrorForBackup();
+    return listExportTables(sqlite);
+  },
 });
 
 /** Every exportable table with its row count (also Settings → Backups, src/server/ops/backups.ts). */
 export function listExportTables(sqlite: SqliteDatabase) {
   const tables = exportableTables(sqlite).map((name) => {
-    const row = sqlite.prepare(`SELECT COUNT(*) AS cnt FROM "${name}"`).get() as
-      | { cnt: number }
-      | undefined;
+    const row = sqlite
+      .prepare(`SELECT COUNT(*) AS cnt FROM "${name}" WHERE ${backupRowWhere(name)}`)
+      .get() as { cnt: number } | undefined;
     return { name, rows: Number(row?.cnt ?? 0) };
   });
   return { ok: true as const, exportedAt: new Date().toISOString(), tables };
@@ -176,6 +198,7 @@ export function listExportTables(sqlite: SqliteDatabase) {
  */
 export const exportTable = defineOp({
   access: "admin",
+  backupToken: true,
   input: ExportTableInput,
   run: ({ sqlite }, input) => exportTablePage(sqlite, input),
 });
@@ -205,7 +228,9 @@ export function exportTablePage(
   }
   const lastRowid = take ? Number(sizes[take - 1]!.r) : afterRowid;
   const rows = sqlite
-    .prepare(`SELECT * FROM "${table}" WHERE rowid > ? AND rowid <= ? ORDER BY rowid`)
+    .prepare(
+      `SELECT * FROM "${table}" WHERE rowid > ? AND rowid <= ? AND ${backupRowWhere(table)} ORDER BY rowid`,
+    )
     .all(afterRowid, lastRowid) as Array<Record<string, unknown>>;
   const out = rows.map((row) => {
     const copy: Record<string, unknown> = {};
@@ -217,11 +242,57 @@ export function exportTablePage(
     }
     return copy;
   });
+  // More rows may follow when the page is full or the byte budget stopped it short. Returning null
+  // here when a page was cut short made backups skip the rest of the table (#116).
   const nextAfterRowid = take && (sizes.length === limit || take < sizes.length) ? lastRowid : null;
-  return {
-    ok: true as const,
-    table,
-    rows: out,
-    nextAfterRowid: rows.length === limit || out.length < rows.length ? nextAfterRowid : null,
-  };
+  // The last page also counts the table now, so the backup can check it got every row.
+  const tableRows =
+    nextAfterRowid === null
+      ? Number(
+          (
+            sqlite
+              .prepare(`SELECT COUNT(*) AS cnt FROM "${table}" WHERE ${backupRowWhere(table)}`)
+              .get() as { cnt: number }
+          ).cnt,
+        )
+      : undefined;
+  return { ok: true as const, table, rows: out, nextAfterRowid, tableRows };
 }
+
+export const ExportFileInput = z.object({
+  /** A stored file's key, as the backup lists it (`files.local_path`). */
+  key: z
+    .string()
+    .min(1)
+    .max(500)
+    .refine((k) => !k.includes("..") && !k.startsWith("/") && !k.includes("\\"), "Invalid key"),
+});
+
+/**
+ * One stored file for `pnpm run backup` (BACKUP_TOKEN works), so a backup gets the files with the
+ * same token as the database instead of a Cloudflare login (#911). Only a key a `files` row of
+ * this business names is served; any other key, or another business's `b/…` key, answers 404.
+ *
+ * A file kept in the database comes back as its bytes. A file in R2 comes back as
+ * `{ storedIn: "bucket" }`: the route streams it from the FILES bucket under this business's own
+ * prefix (src/routes/api/admin/export-file.ts), as a project file can be bigger than the 32 MiB one
+ * Durable Object call may return.
+ */
+export const exportFile = defineOp({
+  access: "admin",
+  backupToken: true,
+  input: ExportFileInput,
+  run: async ({ sqlite, storage }, { key }) => {
+    const known = sqlite.prepare("SELECT 1 FROM files WHERE local_path = ? LIMIT 1").get(key);
+    if (!known) throw new OpError(404, "No stored file has that key");
+    const inDatabase = sqlite.prepare("SELECT 1 FROM file_blobs WHERE key = ? LIMIT 1").get(key);
+    if (!inDatabase) return { ok: true as const, key, storedIn: "bucket" as const };
+    const stored = await storage.get(key);
+    if (!stored) throw new OpError(404, "No stored file has that key");
+    const bytes =
+      stored.body instanceof Uint8Array
+        ? stored.body
+        : new Uint8Array(await new Response(stored.body).arrayBuffer());
+    return { ok: true as const, key, storedIn: "database" as const, bytes };
+  },
+});

@@ -5,10 +5,12 @@
  * the form just stays empty for manual entry. See src/server/ai/receipt-scan.ts.
  */
 import { assertFileAllowed } from "./domain-files";
+import { requireInboxFile } from "./document-inbox";
+import { isBillDocument } from "./document-attachments";
 import { z } from "zod";
 import { suggestExpenseCategory } from "../ai/categorize";
-import { resolveReceiptScanConfig, scanReceipt } from "../ai/receipt-scan";
-import { ownExpensesSql } from "./record-scope";
+import { resolveReceiptScanConfig, scanBill, scanReceipt } from "../ai/receipt-scan";
+import { scopedExpensesSql } from "./record-scope";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 
@@ -32,7 +34,7 @@ function scopedFile(ctx: OpContext, fileSourceId: string) {
   if (!row) throw new OpError(404, "File not found");
   // Invoice/estimate attachments need that document's permissions, receipts the expense's scope.
   assertFileAllowed(ctx, fileSourceId, "read");
-  const own = ownExpensesSql(ctx, "e");
+  const own = scopedExpensesSql(ctx, "e");
   if (own) {
     const foreign = ctx.sqlite
       .prepare(
@@ -55,6 +57,49 @@ export const scanStatus = defineOp({
       reason: problem,
       provider: config?.provider ?? null,
       model: config?.model ?? null,
+    };
+  },
+});
+
+async function loadScanFile(ctx: OpContext, fileSourceId: string) {
+  const row = scopedFile(ctx, fileSourceId);
+  const key = typeof row.local_path === "string" && row.local_path ? row.local_path : null;
+  const obj = key ? await ctx.storage.get(key) : null;
+  if (!obj) throw new OpError(404, "File content is missing from storage");
+  const mediaType = String(row.media_type ?? "");
+  return {
+    bytes: await readAll(obj.body),
+    mediaType: mediaType === "image/jpg" ? "image/jpeg" : mediaType,
+    filename: String(row.original_filename ?? ""),
+  };
+}
+
+/**
+ * POST /api/bills/scan { fileSourceId }: reads a vendor's bill (vendor, bill number, issue and due
+ * dates, total, tax, currency) to prefill New Bill. Uses receipt scanning's provider and opt-in.
+ * Saves nothing. FreshBooks reads uploaded bills the same way (Bills → New Bill → Upload Bill).
+ */
+export const scanBillOp = defineOp({
+  access: "session",
+  input: ScanReceiptInput,
+  run: async (ctx, { fileSourceId }) => {
+    // Scanning a document from Uploads also requires access to the inbox.
+    if (!isBillDocument(ctx, fileSourceId)) requireInboxFile(ctx, fileSourceId);
+    const file = await loadScanFile(ctx, fileSourceId);
+    const result = await scanBill(ctx.db, file);
+    if (!result.scanned) return { scanned: false as const, reason: result.reason };
+    ctx.services.recordEvent("bills.scan", "receipt-scan", {
+      userSourceId: ctx.session?.userSourceId ?? null,
+      fileSourceId,
+      provider: result.provider,
+      model: result.model,
+      readTotal: Boolean(result.fields.total),
+    });
+    return {
+      scanned: true as const,
+      fields: result.fields,
+      provider: result.provider,
+      model: result.model,
     };
   },
 });

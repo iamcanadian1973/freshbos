@@ -7,7 +7,7 @@
  * statement limit. It parses the file into rows (rejecting anything it doesn't understand before
  * the target is touched) and sends them to /api/admin/restore, which binds them as parameters.
  */
-import { APP_NAME } from "../../shared/app-info";
+import { APP_NAME, FEEDBACK_URL } from "../../shared/app-info";
 
 /**
  * Not backed up, cleared by a restore (in this order, for foreign keys): Better Auth sessions and
@@ -30,10 +30,11 @@ export type BackupTable = { name: string; columns: string[]; rows: Row[] };
 export type ParsedBackup = { tables: BackupTable[]; rowCount: number };
 
 /**
- * Restore order for the tables other tables reference: source_exports before source_records, and
- * Better Auth's auth_user before auth_account and auth_two_factor.
+ * Restore order for the tables other tables reference: source_exports before source_records,
+ * Better Auth's auth_user before auth_account and auth_two_factor, and bank_transaction_matches
+ * before bank_transaction_match_records.
  */
-const FIRST_TABLES = ["source_exports", "auth_user"];
+const FIRST_TABLES = ["source_exports", "auth_user", "bank_transaction_matches"];
 
 export function sortTablesForRestore<T extends { name: string }>(tables: T[]): T[] {
   return [...tables].sort((a, b) => {
@@ -56,7 +57,15 @@ export const ident = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
 export type ExportApi = {
   list(): Promise<{ exportedAt: string; tables: Array<{ name: string; rows: number }> }>;
-  page(table: string, afterRowid: number): Promise<{ rows: Row[]; nextAfterRowid: number | null }>;
+  page(
+    table: string,
+    afterRowid: number,
+  ): Promise<{
+    rows: Row[];
+    nextAfterRowid: number | null;
+    /** On the last page: the table's row count at that moment. */
+    tableRows?: number;
+  }>;
 };
 
 export type BackupStats = {
@@ -68,6 +77,23 @@ export type BackupStats = {
   /** Keys of files stored in the database (`file_blobs`), which are inside the backup. */
   databaseFileKeys: Set<string>;
 };
+
+/**
+ * A table's exported rows don't match its row count: the backup is incomplete and must not be
+ * used. (It can also mean rows were added or deleted while the backup ran: run it again.)
+ */
+export class IncompleteBackupError extends Error {
+  override name = "IncompleteBackupError";
+  constructor(
+    readonly table: string,
+    readonly exported: number,
+    readonly expected: number,
+  ) {
+    super(
+      `The backup is incomplete: table "${table}" has ${expected} rows but ${exported} were exported. Don't use this backup. Run it again; if it fails again, report it at ${FEEDBACK_URL}.`,
+    );
+  }
+}
 
 /**
  * The backup file, line by line (each with its newline), paging through every table with the
@@ -97,6 +123,7 @@ export async function* backupSqlLines(
   for (const table of RESTORE_CLEARED_TABLES) yield `DELETE FROM "${table}";\n`;
   for (const t of tables) {
     let after = 0;
+    let exported = 0;
     for (;;) {
       const page = await api.page(t.name, after);
       let chunk = "";
@@ -108,9 +135,18 @@ export async function* backupSqlLines(
         if (t.name === "file_blobs" && typeof row.key === "string")
           stats.databaseFileKeys.add(row.key);
         stats.rows++;
+        exported++;
       }
       if (chunk) yield chunk;
-      if (page.nextAfterRowid === null) break;
+      if (page.nextAfterRowid === null) {
+        // A backup missing rows would delete them on restore: never finish one (#116). The last
+        // page counts the table as it is then; an older server without that count is checked
+        // against the listing (rows added since then aren't missing).
+        const missing =
+          page.tableRows === undefined ? exported < t.rows : exported !== page.tableRows;
+        if (missing) throw new IncompleteBackupError(t.name, exported, page.tableRows ?? t.rows);
+        break;
+      }
       after = page.nextAfterRowid;
     }
     options.onProgress?.(stats.rows);

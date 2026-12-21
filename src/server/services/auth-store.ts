@@ -6,6 +6,7 @@
  * works the same on Node (better-sqlite3) and on the Worker (Durable Object SQLite adapter).
  * Credentials never live in `users.raw_json`, so generic queries can never leak them.
  */
+import { JSON_LIST_SQL, jsonListParam } from "../../db/sql-lists";
 import {
   hashPassword,
   isKnownDefaultPassword,
@@ -17,6 +18,8 @@ import {
 } from "../security/passwords";
 import { randomBytes } from "node:crypto";
 import { ensureClientPortalTables, purgeExpiredClientPortalRows } from "./client-portal-store";
+import { perDatabase } from "../runtime/per-database";
+import { publicTokenPrefix } from "../business-context";
 
 export interface SqlStatementLike {
   run(...params: unknown[]): unknown;
@@ -73,6 +76,18 @@ const AUTH_DDL = [
     read_at TEXT NOT NULL,
     PRIMARY KEY (user_source_id, event_id)
   )`,
+  // Each member's own notification switches and bell-opened mark (src/server/notifications/preferences.ts).
+  `CREATE TABLE IF NOT EXISTS notification_preferences (
+    user_source_id TEXT PRIMARY KEY,
+    prefs_json TEXT NOT NULL DEFAULT '{}',
+    seen_at TEXT,
+    updated_at TEXT NOT NULL
+  )`,
+  // One-time alerts the alarm records (not viewed after a week, now overdue), claimed by key.
+  `CREATE TABLE IF NOT EXISTS notification_alerts (
+    alert_key TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS stripe_events (
     id TEXT PRIMARY KEY,
     type TEXT NOT NULL,
@@ -94,6 +109,12 @@ const AUTH_DDL = [
   `CREATE TABLE IF NOT EXISTS app_meta (
     key TEXT PRIMARY KEY,
     value TEXT
+  )`,
+  // Sign-in and reset attempt counters (durableRateLimit). Keys are hashed: no emails or IPs.
+  `CREATE TABLE IF NOT EXISTS auth_rate_limits (
+    key_hash TEXT PRIMARY KEY,
+    count INTEGER NOT NULL,
+    reset_at INTEGER NOT NULL
   )`,
 ];
 
@@ -255,8 +276,32 @@ export function ensureAuthUser(sqlite: SqlLike, userSourceId: string): string | 
     | { first_name: string | null; last_name: string | null; email: string | null }
     | undefined;
   if (!row) return null;
-  const name = [row.first_name, row.last_name].filter(Boolean).join(" ").trim() || "Team member";
-  const wanted = (row.email ?? "").trim().toLowerCase();
+  return upsertAuthUser(sqlite, userSourceId, {
+    name: [row.first_name, row.last_name].filter(Boolean).join(" ").trim(),
+    email: row.email ?? "",
+  });
+}
+
+/** A member's name and sign-in email, as their business knows them (users table). */
+export type IdentityProfile = {
+  name: string;
+  email: string;
+  /** Their role's name in the business (for the business switcher, #753). */
+  roleLabel?: string | null;
+};
+
+/**
+ * Creates or updates the Better Auth user `userSourceId` with `profile` and returns the email Better
+ * Auth knows them by (see ensureAuthUser). Works on any database with the identity tables: a
+ * business's, or the directory's (src/server/directory/service.ts).
+ */
+export function upsertAuthUser(
+  sqlite: SqlLike,
+  userSourceId: string,
+  profile: IdentityProfile,
+): string {
+  const name = profile.name.trim() || "Team member";
+  const wanted = (profile.email ?? "").trim().toLowerCase();
   const taken =
     !wanted ||
     Boolean(
@@ -312,6 +357,12 @@ export function listUsersWithCredentials(sqlite: SqlLike): Set<string> {
 /** Stores an already-hashed password as the member's Better Auth credential. */
 function storeCredential(sqlite: SqlLike, userSourceId: string, hash: string): void {
   if (!ensureAuthUser(sqlite, userSourceId)) return;
+  setCredentialHash(sqlite, userSourceId, hash);
+}
+
+/** Sets the password hash of an existing Better Auth user (no-op when there's no such user). */
+export function setCredentialHash(sqlite: SqlLike, userSourceId: string, hash: string): void {
+  if (!sqlite.prepare("SELECT 1 AS x FROM auth_user WHERE id = ?").get(userSourceId)) return;
   const now = Date.now();
   const existing = sqlite
     .prepare("SELECT id FROM auth_account WHERE user_id = ? AND provider_id = ?")
@@ -329,8 +380,14 @@ function storeCredential(sqlite: SqlLike, userSourceId: string, hash: string): v
   }
 }
 
+/** Sets a password in this database's own identity tables (tests; the app uses the directory). */
 export function setPassword(sqlite: SqlLike, userSourceId: string, password: string): void {
   storeCredential(sqlite, userSourceId, hashPassword(password));
+  markHasPassword(sqlite, userSourceId);
+}
+
+/** Notes on the member (business `users` row) that they have a password, without secrets. */
+export function markHasPassword(sqlite: SqlLike, userSourceId: string): void {
   const row = sqlite.prepare("SELECT raw_json FROM users WHERE source_id = ?").get(userSourceId) as
     | { raw_json?: unknown }
     | undefined;
@@ -416,7 +473,7 @@ export function createSession(
   userSourceId: string,
   userAgent?: string | null,
 ): { token: string; expiresAt: Date } {
-  ensureAuthUser(sqlite, userSourceId);
+  // The Better Auth user must exist (the directory makes it first: src/server/directory/service.ts).
   const token = betterAuthId();
   const now = Date.now();
   const expiresAt = new Date(now + SESSION_TTL_MS);
@@ -490,21 +547,60 @@ export function revokeUserSessions(
   }
 }
 
+/**
+ * A business database's expired rows: rate-limit counters and client portal sessions and links.
+ * Its old identity tables (sessions, links) are left alone: since the directory they are kept as
+ * the previous version left them, for a rollback (src/server/directory/identity.ts).
+ */
 export function purgeExpiredAuthRows(sqlite: SqlLike): void {
+  sqlite.prepare("DELETE FROM auth_rate_limits WHERE reset_at <= ?").run(Date.now());
+  purgeExpiredClientPortalRows(sqlite);
+}
+
+/** The directory's expired sessions, verification values, used or expired links and counters. */
+export function purgeExpiredIdentityRows(sqlite: SqlLike): void {
   const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
   sqlite.prepare("DELETE FROM auth_session WHERE expires_at < ?").run(Date.parse(cutoff));
   sqlite.prepare("DELETE FROM auth_verification WHERE expires_at < ?").run(Date.parse(cutoff));
   sqlite.prepare("DELETE FROM auth_tokens WHERE expires_at < ? OR used_at IS NOT NULL").run(cutoff);
-  purgeExpiredClientPortalRows(sqlite);
+  sqlite.prepare("DELETE FROM auth_rate_limits WHERE reset_at <= ?").run(Date.now());
 }
 
 export const DEFAULT_EVENT_RETENTION_DAYS = 365;
 export const MAX_EVENT_ROWS = 100_000;
+/**
+ * Least time a change to a financial record is kept (#171): seven years, the longest of the CRA's
+ * six years after the tax year and the IRS's seven years for some records, rounded up to whole
+ * leap-year days. A longer APP_EVENTS_RETENTION_DAYS keeps them longer; 0 keeps them forever.
+ */
+export const FINANCIAL_AUDIT_RETENTION_DAYS = 7 * 366;
 
 /**
- * Retention for `app_events` (the activity/notification log): deletes events older than
- * `retentionDays` (0 keeps them forever), caps the table at `maxRows`, and drops read markers
- * for events that no longer exist. Returns the number of events deleted.
+ * SQL true for an event the Audit Log keeps as long as the books: a change to a financial record
+ * (its payload has `audit`, #171), and changes to settings (lock dates, tax and account settings),
+ * the business profile, bank accounts, feeds and transactions (manual and reconnect syncs too),
+ * and team members and their permissions (#976). Routine events (sign-ins, the daily automatic
+ * bank sync, notifications) follow the shorter retention.
+ */
+const IS_FINANCIAL_AUDIT = `((CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.audit.action') END) IS NOT NULL
+  OR type LIKE 'settings.%' OR type LIKE 'team_members.%' OR type LIKE 'business_profile.%'
+  OR type LIKE 'bankConnections.%' OR type LIKE 'bankTransactions.%'
+  OR (type LIKE 'banking.%' AND NOT (type = 'banking.sync'
+    AND coalesce(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.automatic') END, 0) = 1)))`;
+
+/**
+ * Security advisory events are kept alongside `notification_alerts` (never pruned), so
+ * GET /api/system/update keeps flagging an unpatched release past event retention or the row cap.
+ */
+const IS_ROUTINE_EVENT = `NOT (${IS_FINANCIAL_AUDIT}) AND type != 'security.advisory_published'`;
+
+/**
+ * Retention for `app_events` (the activity/notification log): deletes routine events older than
+ * `retentionDays` (0 keeps them forever), caps routine events at `maxRows`, and drops read markers
+ * for events that no longer exist. Changes to financial records are kept apart from both rules:
+ * at least FINANCIAL_AUDIT_RETENTION_DAYS (or `retentionDays` if longer), and never by the row cap.
+ * Published security advisories are kept so the update banner keeps warning until updated.
+ * Returns the number of events deleted.
  */
 export function pruneAppEvents(
   sqlite: SqlLike,
@@ -512,24 +608,30 @@ export function pruneAppEvents(
 ): number {
   const retentionDays = opts.retentionDays ?? DEFAULT_EVENT_RETENTION_DAYS;
   const maxRows = opts.maxRows ?? MAX_EVENT_ROWS;
+  const now = (opts.now ?? new Date()).getTime();
+  const cutoffFor = (days: number) => new Date(now - days * 24 * 60 * 60 * 1000).toISOString();
   // Counted with SELECT first: the Worker's SQLite adapter does not report `changes`.
   const count = (sql: string, ...params: unknown[]) =>
     Number((sqlite.prepare(sql).get(...params) as { n?: number } | undefined)?.n ?? 0);
+  const deleteWhere = (where: string, ...params: unknown[]) => {
+    const n = count(`SELECT COUNT(*) AS n FROM app_events WHERE ${where}`, ...params);
+    if (n > 0) sqlite.prepare(`DELETE FROM app_events WHERE ${where}`).run(...params);
+    return n;
+  };
   let deleted = 0;
   if (retentionDays > 0) {
-    const cutoff = new Date(
-      (opts.now ?? new Date()).getTime() - retentionDays * 24 * 60 * 60 * 1000,
-    ).toISOString();
-    const n = count("SELECT COUNT(*) AS n FROM app_events WHERE received_at < ?", cutoff);
-    if (n > 0) sqlite.prepare("DELETE FROM app_events WHERE received_at < ?").run(cutoff);
-    deleted += n;
+    deleted += deleteWhere(`received_at < ? AND ${IS_ROUTINE_EVENT}`, cutoffFor(retentionDays));
+    deleted += deleteWhere(
+      `received_at < ? AND ${IS_FINANCIAL_AUDIT}`,
+      cutoffFor(Math.max(retentionDays, FINANCIAL_AUDIT_RETENTION_DAYS)),
+    );
   }
   if (maxRows > 0) {
-    const total = count("SELECT COUNT(*) AS n FROM app_events");
+    const total = count(`SELECT COUNT(*) AS n FROM app_events WHERE ${IS_ROUTINE_EVENT}`);
     if (total > maxRows) {
       sqlite
         .prepare(
-          "DELETE FROM app_events WHERE id <= (SELECT id FROM app_events ORDER BY id DESC LIMIT 1 OFFSET ?)",
+          `DELETE FROM app_events WHERE ${IS_ROUTINE_EVENT} AND id <= (SELECT id FROM app_events WHERE ${IS_ROUTINE_EVENT} ORDER BY id DESC LIMIT 1 OFFSET ?)`,
         )
         .run(maxRows);
       deleted += total - maxRows;
@@ -666,7 +768,7 @@ function toApiTokenRecord(row: ApiTokenRow): ApiTokenRecord {
 export function createApiToken(
   sqlite: SqlLike,
   userSourceId: string,
-  opts: { name: string; readOnly?: boolean; expiresInDays?: number | null },
+  opts: { name: string; readOnly?: boolean; expiresInDays?: number | null; businessId?: string },
 ): { token: string; record: ApiTokenRecord } {
   const id = `tok_${randomToken(12)}`;
   const token = `${API_TOKEN_PREFIX}${randomToken(32)}`;
@@ -679,21 +781,31 @@ export function createApiToken(
   const readOnly = Boolean(opts.readOnly);
   const name = opts.name.trim().slice(0, 100) || "MCP Token";
 
-  sqlite
-    .prepare(
-      `INSERT INTO auth_api_tokens (id, token_hash, token_prefix, user_source_id, name, read_only, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      id,
-      sha256Hex(token),
-      tokenPrefix,
-      userSourceId,
-      name,
-      readOnly ? 1 : 0,
-      createdAt,
-      expiresAt,
-    );
+  const values = [
+    id,
+    sha256Hex(token),
+    tokenPrefix,
+    userSourceId,
+    name,
+    readOnly ? 1 : 0,
+    createdAt,
+    expiresAt,
+  ];
+  // The directory's tokens belong to one business (src/server/directory/schema.ts).
+  if (opts.businessId)
+    sqlite
+      .prepare(
+        `INSERT INTO auth_api_tokens (id, token_hash, token_prefix, user_source_id, name, read_only, created_at, expires_at, business_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(...values, opts.businessId);
+  else
+    sqlite
+      .prepare(
+        `INSERT INTO auth_api_tokens (id, token_hash, token_prefix, user_source_id, name, read_only, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(...values);
 
   return {
     token,
@@ -781,7 +893,7 @@ export function revokeUserApiTokens(sqlite: SqlLike, userSourceId: string): void
 // Public share tokens (invoice / estimate / checkout-link portal URLs)
 // ---------------------------------------------------------------------------
 
-export type PublicEntityType = "invoice" | "estimate" | "checkout_link";
+export type PublicEntityType = "invoice" | "estimate" | "checkout_link" | "agreement_signer";
 
 export function getOrCreatePublicToken(
   sqlite: SqlLike,
@@ -792,7 +904,8 @@ export function getOrCreatePublicToken(
     .prepare("SELECT token FROM public_tokens WHERE entity_type = ? AND entity_source_id = ?")
     .get(entityType, entitySourceId) as { token?: string } | undefined;
   if (existing?.token) return existing.token;
-  const token = randomToken(24); // 192 bits
+  // A business other than #1 starts its tokens with its id (src/server/business-context.ts).
+  const token = `${publicTokenPrefix(sqlite)}${randomToken(24)}`; // 192 bits
   sqlite
     .prepare(
       "INSERT INTO public_tokens (token, entity_type, entity_source_id, created_at) VALUES (?, ?, ?, ?)",
@@ -833,12 +946,11 @@ export function listReadNotificationIds(
   eventIds: number[],
 ): Set<number> {
   if (eventIds.length === 0) return new Set();
-  const placeholders = eventIds.map(() => "?").join(",");
   const rows = sqlite
     .prepare(
-      `SELECT event_id FROM notification_reads WHERE user_source_id = ? AND event_id IN (${placeholders})`,
+      `SELECT event_id FROM notification_reads WHERE user_source_id = ? AND event_id IN ${JSON_LIST_SQL}`,
     )
-    .all(userSourceId, ...eventIds) as Array<{ event_id: number }>;
+    .all(userSourceId, jsonListParam(eventIds)) as Array<{ event_id: number }>;
   return new Set(rows.map((r) => Number(r.event_id)));
 }
 
@@ -874,14 +986,43 @@ export function recordStripeEventOnce(sqlite: SqlLike, id: string, type: string)
 // Rate limiting (in-memory, per process / per Durable Object instance)
 // ---------------------------------------------------------------------------
 
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+/**
+ * Kept per database (perDatabase, keyed by the handle the caller passes, normally `ctx.sqlite`): one
+ * business's traffic never uses up another's limits when their Durable Objects share an isolate.
+ */
+const rateBucketsOf = perDatabase(() => new Map<string, { count: number; resetAt: number }>());
+/** When each map may next be swept for finished windows. */
+const nextSweepOf = perDatabase(() => ({ at: 0 }));
+
+/** Buckets kept per database, at most. */
+export const MAX_RATE_BUCKETS = 10_000;
+
+/**
+ * Keeps a full map in bounds without scanning it on every request: finished windows are swept at
+ * most once a second, and when that isn't enough the oldest tenth of the buckets is dropped, so the
+ * next thousand new keys cost nothing.
+ */
+function makeRoom(scope: object, rateBuckets: Map<string, unknown>, now: number) {
+  const sweep = nextSweepOf(scope);
+  if (now >= sweep.at) {
+    sweep.at = now + 1000;
+    for (const [k, v] of rateBuckets as Map<string, { resetAt: number }>)
+      if (v.resetAt <= now) rateBuckets.delete(k);
+  }
+  if (rateBuckets.size < MAX_RATE_BUCKETS) return;
+  let drop = rateBuckets.size - Math.floor(MAX_RATE_BUCKETS * 0.9);
+  for (const k of rateBuckets.keys()) {
+    if (drop-- <= 0) break;
+    rateBuckets.delete(k);
+  }
+}
 
 /** Fixed-window limiter. Returns true when the request is allowed. */
-export function rateLimit(key: string, limit: number, windowMs: number): boolean {
+export function rateLimit(scope: object, key: string, limit: number, windowMs: number): boolean {
+  const rateBuckets = rateBucketsOf(scope);
   const now = Date.now();
-  if (rateBuckets.size > 10_000) {
-    for (const [k, v] of rateBuckets) if (v.resetAt <= now) rateBuckets.delete(k);
-  }
+  if (rateBuckets.size >= MAX_RATE_BUCKETS && !rateBuckets.has(key))
+    makeRoom(scope, rateBuckets, now);
   const bucket = rateBuckets.get(key);
   if (!bucket || bucket.resetAt <= now) {
     rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -891,6 +1032,79 @@ export function rateLimit(key: string, limit: number, windowMs: number): boolean
   return bucket.count <= limit;
 }
 
-export function resetRateLimit(key: string): void {
-  rateBuckets.delete(key);
+/** True when `key` has used up its `limit` in the current window (counts nothing). */
+export function rateLimitReached(scope: object, key: string, limit: number): boolean {
+  const bucket = rateBucketsOf(scope).get(key);
+  return Boolean(bucket && bucket.resetAt > Date.now() && bucket.count >= limit);
+}
+
+export function resetRateLimit(scope: object, key: string): void {
+  rateBucketsOf(scope).delete(key);
+}
+
+// ---------------------------------------------------------------------------
+// Durable rate limiting (SQLite): sign-in, two-factor, password reset and setup counters
+// ---------------------------------------------------------------------------
+
+/** What a durable limit check found: allowed or not, and when the window ends. */
+export type RateLimitResult = { allowed: boolean; retryAfterMs: number };
+
+const rateKeyHash = (key: string) => sha256Hex(`rate:${key}`);
+
+/**
+ * Fixed-window limiter kept in the database, so the count survives the Durable Object restarting
+ * or being evicted (the in-memory `rateLimit` starts again from zero). Used for the counters an
+ * attacker would otherwise reset by waiting for a restart: sign-in per IP and per account,
+ * two-factor codes, password reset and first-run setup. Rows are purged once their window ends
+ * (purgeExpiredAuthRows).
+ */
+export function durableRateLimit(
+  sqlite: SqlLike,
+  key: string,
+  limit: number,
+  windowMs: number,
+  /** How many uses this call counts for (an MCP batch counts each message). */
+  weight = 1,
+): RateLimitResult {
+  const now = Date.now();
+  const hash = rateKeyHash(key);
+  const row = sqlite
+    .prepare("SELECT count, reset_at FROM auth_rate_limits WHERE key_hash = ?")
+    .get(hash) as { count: number; reset_at: number } | undefined;
+  if (!row || Number(row.reset_at) <= now) {
+    sqlite
+      .prepare(
+        "INSERT INTO auth_rate_limits (key_hash, count, reset_at) VALUES (?, ?, ?) ON CONFLICT(key_hash) DO UPDATE SET count = excluded.count, reset_at = excluded.reset_at",
+      )
+      .run(hash, weight, now + windowMs);
+    return { allowed: weight <= limit, retryAfterMs: weight <= limit ? 0 : windowMs };
+  }
+  const count = Number(row.count) + weight;
+  sqlite.prepare("UPDATE auth_rate_limits SET count = ? WHERE key_hash = ?").run(count, hash);
+  return { allowed: count <= limit, retryAfterMs: Number(row.reset_at) - now };
+}
+
+/** True when `key` has used up its `limit` in the current window (counts nothing). */
+export function durableRateLimitReached(
+  sqlite: SqlLike,
+  key: string,
+  limit: number,
+): RateLimitResult {
+  const row = sqlite
+    .prepare("SELECT count, reset_at FROM auth_rate_limits WHERE key_hash = ?")
+    .get(rateKeyHash(key)) as { count: number; reset_at: number } | undefined;
+  const now = Date.now();
+  if (!row || Number(row.reset_at) <= now || Number(row.count) < limit)
+    return { allowed: true, retryAfterMs: 0 };
+  return { allowed: false, retryAfterMs: Number(row.reset_at) - now };
+}
+
+export function resetDurableRateLimit(sqlite: SqlLike, key: string): void {
+  sqlite.prepare("DELETE FROM auth_rate_limits WHERE key_hash = ?").run(rateKeyHash(key));
+}
+
+/** "Try again in 12 minutes." for a lockout message (at least one minute). */
+export function retryAfterText(retryAfterMs: number): string {
+  const minutes = Math.max(1, Math.ceil(retryAfterMs / 60_000));
+  return `Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`;
 }
