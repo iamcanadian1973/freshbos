@@ -78,6 +78,8 @@ function setup(opts: { email?: boolean } = {}) {
         clientSourceId: client.sourceId,
         frequency: "m",
         lines: [{ name: "Retainer for ::month:: ::year::", qty: 1, unitCost: 1500 }],
+        // These tests are about emailing templates; a new one is a draft one unless asked.
+        sendEmail: true,
         ...body,
         ...(past ? { nextDate: "2999-01-01" } : {}),
       }),

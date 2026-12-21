@@ -237,6 +237,7 @@ describe("Recurring Templates → apply client credit", () => {
         clientSourceId: client.sourceId,
         frequency: "m",
         lines: [{ name: "Retainer", qty: 1, unitCost: 100 }],
+        sendEmail: true,
       }),
     );
     return { app, db, template };
