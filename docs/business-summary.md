@@ -4,7 +4,7 @@ A short, plain summary of what this app is for the business. Keep it current: an
 
 Last checked: 21 Dec 2026 (HQ 6601), against the upstream catch-up: upstream `github.com/wesbos/freshbos` release v0.8.18 (`c191ec6`) merged into ours.
 
-## What it is
+## What the app is
 
 - FusionBooks is Digital Fusion Studios' copy of Freshbos, an open-source (MIT) invoicing and accounting app. Repo `iamcanadian1973/freshbos`, upstream `github.com/wesbos/freshbos`. Source: [README](../README.md), [LICENSE](../LICENSE), HQ project 52.
 - The name shown in the app is FusionBooks since 19 Dec 2026. It is set in one place, `APP_NAME` in `src/shared/app-info.ts`; `src/shared/brand-name.test.ts` fails if a message people see says Freshbos again (HQ 6366). Internal names (Worker, bucket, package, database class) still say freshbos. Source: PR #2, HQ 6125.
@@ -30,9 +30,9 @@ Last checked: 21 Dec 2026 (HQ 6601), against the upstream catch-up: upstream `gi
 - On our deployment, the Stripe secrets are not set as Worker secrets, PayPal is not set up in Settings, and email sending is off until Kyle decides. Source: [deploy-billing.md](deploy-billing.md#secrets-names-only).
 - Whether DFS will take online payments through Stripe or PayPal: Not decided yet.
 
-## Main features (built today)
+## Main features
 
-All come from upstream Freshbos. Source: [README](../README.md#features) and the linked docs.
+All built today, and all from upstream Freshbos. Source: [README](../README.md#features) and the linked docs.
 
 - Invoices and estimates: taxes, discounts, deposits, partial payments, attachments, client portal.
 - Agreements clients e-sign, with templates, several signers and a signed PDF ([agreements.md](agreements.md)).
@@ -60,7 +60,7 @@ DFS changes on top of upstream: the DFS deployment record and the `cf` 1.2.0 pin
 
 Built but not switched on in our deployment: email, Stripe, PayPal, bank feeds (Plaid), Sentry, single sign-on, off-site backups (Google Drive needs `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`) and admin import/backup routes are not set up. Source: [deploy-billing.md](deploy-billing.md#secrets-names-only).
 
-## Not built yet (planned or later)
+## Not built yet
 
 Planned, all developer tools, not features (HQ project 52, Kyle's yes on 18 Dec 2026, HQ 5965):
 
@@ -69,4 +69,4 @@ Planned, all developer tools, not features (HQ project 52, Kyle's yes on 18 Dec 
 - A name check for the Sentry error scrub (HQ 5972).
 - A live Sentry check, waiting on Kyle's Sentry sign-up (HQ 5976).
 
-Product features beyond upstream Freshbos: Not decided yet. No feature plan or design folder exists in this repo.
+Product features beyond upstream Freshbos: Not decided yet. This repo has no feature plan and no mockups; `design/app-process.json` holds only the end-to-end test command.
