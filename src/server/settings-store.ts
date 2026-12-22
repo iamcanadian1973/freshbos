@@ -373,6 +373,14 @@ function ensureSettingsRow(db: DatabaseClient) {
   return db.select().from(businessSettings).get()!;
 }
 
+/**
+ * An off-unless-asked setting from a request body: only true or "true" turns it on, because
+ * Boolean("false") is true.
+ */
+export function isOn(value: unknown): boolean {
+  return value === true || value === "true";
+}
+
 /** Writes one settings section. Returns the stored (unredacted) section. */
 export function writeSettingsSection(db: DatabaseClient, section: string, body: unknown): unknown {
   if (!isEditableSection(section)) throw new Error(`Unknown settings section '${section}'`);
@@ -469,7 +477,7 @@ export function writeSettingsSection(db: DatabaseClient, section: string, body: 
       smtpFrom: strOrNull(s.smtpFrom),
     });
   } else if (section === "payments") {
-    Object.assign(typed, { stripeEnabled: Boolean(s.stripe) });
+    Object.assign(typed, { stripeEnabled: isOn(s.stripe) });
   }
 
   db.update(businessSettings).set(typed).where(eq(businessSettings.id, row.id)).run();

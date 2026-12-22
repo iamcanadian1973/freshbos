@@ -86,7 +86,12 @@ import {
   users,
 } from "../../db/schema";
 import { sendEmail } from "../services/email-service";
-import { expenseAmountsIncludeTax, getBusinessProfile, readSettings } from "../settings-store";
+import {
+  expenseAmountsIncludeTax,
+  getBusinessProfile,
+  isOn,
+  readSettings,
+} from "../settings-store";
 import { normalizeDocumentLanguage } from "../../shared/document-i18n";
 import {
   applyClientRemindersToOpenInvoices,
@@ -744,7 +749,8 @@ function templateOptionsRaw(body: Record<string, unknown>): Record<string, unkno
  *  for it when the body sets it, else {} so an update keeps the saved choice. */
 function onlinePaymentsRaw(body: Record<string, unknown>): Record<string, unknown> {
   if (!("onlinePaymentsEnabled" in body)) return {};
-  return { onlinePaymentsEnabled: body.onlinePaymentsEnabled !== false };
+  const v = body.onlinePaymentsEnabled;
+  return { onlinePaymentsEnabled: v !== false && v !== "false" };
 }
 
 /**
@@ -8458,8 +8464,8 @@ function createTypedResourceImpl(
         gateway: str(body.gateway),
         note: str(body.note ?? body.notes) ?? "",
         from_credit: fromCredit,
-        send_client_notification: Boolean(
-          body.sendClientNotification ?? body.send_client_notification ?? false,
+        send_client_notification: isOn(
+          body.sendClientNotification ?? body.send_client_notification,
         ),
         updated: nowFb,
         // When it was recorded, so an invoice's History lists it in order with its emails.
@@ -9495,7 +9501,7 @@ function createTypedResourceImpl(
         description: str(body.description),
         amount: moneyObj(amountVal, currency),
         currency_code: currency,
-        active: Boolean(body.active ?? true),
+        active: isOn(body.active ?? true),
         url_slug: slug,
         created_at: nowIso,
         vis_state: 0,
@@ -9508,7 +9514,7 @@ function createTypedResourceImpl(
           amount: amountVal,
           currencyCode: currency,
           taxSourceId: str(body.taxSourceId),
-          active: Boolean(body.active ?? true),
+          active: isOn(body.active ?? true),
           urlSlug: slug,
           paymentsCount: 0,
           totalCollected: "0.00",
@@ -9578,9 +9584,9 @@ function createTypedResourceImpl(
           occurrences: Number(body.occurrences ?? 0),
           totalOccurrences: Number(body.totalOccurrences ?? 0),
           // Drafts unless the caller asks: a new template never emails a client by default.
-          sendEmail: Boolean(body.sendEmail ?? false),
+          sendEmail: isOn(body.sendEmail),
           includePdf: Boolean(body.includePdf ?? true),
-          autoBill: Boolean(body.autoBill ?? false),
+          autoBill: isOn(body.autoBill),
           description: str(body.description),
           notes: str(body.notes),
           terms: str(body.terms),
@@ -12444,7 +12450,7 @@ function updateTypedResourceImpl(
                 baseCurrency,
             )
           : (existing.amount as string | null);
-      const active = body.active !== undefined ? Boolean(body.active) : Boolean(existing.active);
+      const active = body.active !== undefined ? isOn(body.active) : Boolean(existing.active);
       const visibilityState =
         requestedVis !== undefined ? requestedVis : (existing.visibilityState as number | null);
       const nextRaw = { ...prevRaw, name, description, active, vis_state: visibilityState ?? 0 };
@@ -12482,7 +12488,7 @@ function updateTypedResourceImpl(
       // PDF, stop after N invoices (0 = until stopped) and the payment terms in days.
       const sendEmail =
         body.sendEmail !== undefined
-          ? Boolean(body.sendEmail)
+          ? isOn(body.sendEmail)
           : (existing.sendEmail as boolean | null);
       const includePdf =
         body.includePdf !== undefined
@@ -12490,9 +12496,7 @@ function updateTypedResourceImpl(
           : (existing.includePdf as boolean | null);
       // Charge the client's saved card when each invoice is issued (src/server/payments/saved-cards.ts).
       const autoBill =
-        body.autoBill !== undefined
-          ? Boolean(body.autoBill)
-          : (existing.autoBill as boolean | null);
+        body.autoBill !== undefined ? isOn(body.autoBill) : (existing.autoBill as boolean | null);
       const totalOccurrences =
         body.totalOccurrences !== undefined
           ? Math.max(0, Math.round(num(body.totalOccurrences)))
@@ -13998,7 +14002,7 @@ function projectRetainerId(
 function retainerDeliveryRaw(body: Body): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const send = body.sendEmail ?? body.send_email;
-  if (send !== undefined) out.send_email = send === true || send === "true";
+  if (send !== undefined) out.send_email = isOn(send);
   const pdf = body.includePdf ?? body.include_pdf;
   if (pdf !== undefined) out.include_pdf = pdf !== false && pdf !== "false";
   const total = body.numberOfInvoices ?? body.totalOccurrences ?? body.total_occurrences;
