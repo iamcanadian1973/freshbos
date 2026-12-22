@@ -221,3 +221,21 @@ it("does nothing without an Uncategorized category", async () => {
     skippedSourceIds: [],
   });
 });
+
+// DFS (HQ 6603): a live Durable Object has Cloudflare's own `_cf_*` tables and answers
+// "not authorized: SQLITE_AUTH" to any read of them, which left the update stuck in recovery mode.
+it("never reads Cloudflare's own tables, which a Durable Object refuses", async () => {
+  await legacyCategory("Uncategorized");
+  await legacyCategory("Uncategorized Expenses");
+  app.sqlite.exec("CREATE TABLE _cf_METADATA (key INTEGER PRIMARY KEY, value BLOB)");
+  const durableObjectLike = {
+    ...app.sqlite,
+    exec: (sql: string) => app.sqlite.exec(sql),
+    transaction: app.sqlite.transaction.bind(app.sqlite),
+    prepare: (sql: string) => {
+      if (sql.includes("_cf_METADATA")) throw new Error("not authorized: SQLITE_AUTH");
+      return app.sqlite.prepare(sql);
+    },
+  } as unknown as Parameters<typeof mergeUncategorizedCategories>[0];
+  expect(mergeUncategorizedCategories(durableObjectLike).mergedSourceIds).toHaveLength(1);
+});

@@ -1,0 +1,39 @@
+diff --git a/src/server.ts b/src/server.ts
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -4,6 +4,7 @@
+  * and handles receipts emailed in through Cloudflare Email Routing (docs/receipts.md).
+  */
+ import handler from "@tanstack/react-start/server-entry";
++import { DurableObject } from "cloudflare:workers";
+ 
+ import { withDocumentHeaders } from "./server/document-headers";
+ import { handleWellKnown } from "./server/auth/forward";
+@@ -13,6 +14,13 @@ import { databaseStub } from "./server/rpc";
+ 
+ export { FreshbosDatabaseDO } from "./server/runtime/database-do";
+ 
++// DFS undo build (HQ 6603): the newer version made this Durable Object. Keeping the class (empty)
++// keeps its data and lets Cloudflare accept the older code. It is never called.
++export class FreshbosDirectoryDO extends DurableObject {
++  // The newer version left an alarm set on this object: take it and do nothing.
++  async alarm(): Promise<void> {}
++}
++
+ export default {
+   async fetch(request: Request, ...rest: unknown[]): Promise<Response> {
+     // OAuth discovery for the MCP endpoint lives at the site root, outside the /api routes.
+diff --git a/cloudflare.config.ts b/cloudflare.config.ts
+--- a/cloudflare.config.ts
++++ b/cloudflare.config.ts
+@@ -104,6 +104,10 @@ export default defineConfig((ctx) => ({
+       FreshbosDatabaseDO: exports.durableObject({
+         storage: "sqlite",
+       }),
++      // DFS undo build (HQ 6603): kept so the sign-in data the newer version made is not deleted.
++      FreshbosDirectoryDO: exports.durableObject({
++        storage: "sqlite",
++      }),
+     },
+   },
+ }));
