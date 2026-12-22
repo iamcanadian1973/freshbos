@@ -59,8 +59,8 @@ cf_workers.py check --url https://billing.digitalfusionstudios.com --no-noindex 
 
 ## Rollback
 
-- **After a deploy that updates the database** (the first deploy after the upstream catch-up runs many database updates and starts `FreshbosDirectoryDO`): going back takes two steps, in this order. Roll the Worker back (below), then restore the database to the restore point saved before the update (Settings, Backups). See [updating.md](updating.md) ("Going back to an older version"). Download a backup (Settings, Backups) before that deploy.
-- **Bad deploy:** wrangler is not in this repository's packages. Use the agency's copy (dfs-agency `cloudflare/previews`, wrangler 4.158.0), after `wrangler whoami` to refresh the login:
+- **The update from 0.2.0 (HQ 6603):** use `scripts/dfs-live/` and the plan in [dfs-stories/6603-live-update-plan.md](dfs-stories/6603-live-update-plan.md). Cloudflare's Rollback cannot undo it, because it adds the Durable Object `FreshbosDirectoryDO`.
+- **Bad deploy with no Durable Object class change:** wrangler is not in this repository's packages. Use the agency's copy (dfs-agency `cloudflare/previews`, wrangler 4.158.0), after `wrangler whoami` to refresh the login. If the deploy also updated the database, restore the restore point afterwards (Settings, Backups; [updating.md](updating.md), "Going back to an older version").
 
   ```sh
   W="/Users/kylerumble/Digital Fusion Studios/agency/cloudflare/previews/node_modules/.bin/wrangler"
