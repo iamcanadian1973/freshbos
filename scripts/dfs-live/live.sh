@@ -152,6 +152,12 @@ update() {
   printf '%s' "$sha" | grep -qE '^[0-9a-f]{40}$' || stop "give the full 40-character commit after 'update'."
   git -C "$REPO" fetch --quiet origin main || stop "could not reach GitHub."
   git -C "$REPO" merge-base --is-ancestor "$sha" origin/main 2>/dev/null || stop "that commit is not on main."
+  git -C "$REPO" show "$sha:src/db/merge-uncategorized.ts" 2>/dev/null | grep -qF "NOT LIKE '_cf_%'" ||
+    stop "that commit does not have the crash fix (HQ 6603), so the update would break."
+  # Tim: the update waits for the PayPal test-to-live fix. Its merge is known by the title GitHub gives it.
+  git -C "$REPO" log --format=%s "$sha" |
+    grep -qE '\(HQ 6656\) \(#[0-9]+\)$|^Merge pull request #[0-9]+ from [^ ]+/hq/task-6656$' ||
+    stop "that commit does not have the PayPal fix (HQ 6656). The update waits for it."
   NEW_COMMIT=$(printf '%.7s' "$sha")
   NEW_VERSION=$(git -C "$REPO" show "$sha:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0)).version') ||
     stop "could not read the version of that commit."

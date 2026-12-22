@@ -25,7 +25,11 @@ Kyle can update billing.digitalfusionstudios.com (Worker `freshbos-billing`) fro
 
 ## The plan
 
-Before: PR 10 (HQ 6640) and this story's PR are merged. `<COMMIT>` is the full merge commit of the later one. Build time is a few minutes with the old app still serving; the database changes run on the first request (0.3 s on 5,000 invoices and 13,500 expenses). Allow 20 minutes, at a time nobody is typing into the app.
+**Waits for:** this story's PR and the PayPal test-to-live fix (HQ 6656) merged. PR 10 is merged (`49bc992e`). `live.sh update` refuses a commit without HQ 6656 or without the crash fix.
+
+**One value to fill in: `<COMMIT>`** (step 6), the full commit of `main` after both merges. Whoever fills it in first runs `git diff --stat 49bc992e <COMMIT> -- src/db cloudflare.config.ts src/server.ts`. It should show only `src/db/merge-uncategorized.ts`. Anything else (a new database change, a new Durable Object) means the practice run is rerun before Kyle gets the lines.
+
+Build time is a few minutes with the old app still serving; the database changes run on the first request (0.3 s on 5,000 invoices and 13,500 expenses). Allow 20 minutes, at a time nobody is typing into the app.
 
 Folder for every line: `~/Projects/freshbos`
 
@@ -78,7 +82,7 @@ Made-up books in the 0.2.0 build (workerd, this Mac): 8 clients, 20 invoices, 3 
 - Database put back to before the update: every listed record and report equals the first state.
 - Restoring the backup file in the undone app, then updating again: works.
 
-The same run on this branch combined with PR 10 (head `32acdb92`) gave the same results, and all 5,942 tests passed. Without PR 10, `reimport-running-template.test.ts` fails after 5pm Mountain (a clock fault in the test that PR 10 fixes).
+The same run on this branch with PR 10 (the app code of `main` at `49bc992e` plus the fix) gave the same results, and all 5,942 tests pass.
 
 Evidence: HQ evidence folder `6603`.
 

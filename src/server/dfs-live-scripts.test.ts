@@ -44,6 +44,8 @@ function sandbox() {
   for (const name of readdirSync(SOURCE))
     copyFileSync(path.join(SOURCE, name), path.join(scripts, name));
   writeFileSync(path.join(root, "code/package.json"), '{"version":"0.8.18"}');
+  writeFileSync(path.join(root, "merge.ts"), "AND name NOT LIKE '_cf_%'");
+  writeFileSync(path.join(root, "subjects"), "PayPal stays in test mode (HQ 6656) (#12)\n");
   const fake = (name: string, body: string) => {
     writeFileSync(path.join(bin, name), `#!/bin/bash\nroot="${root}"\n${body}\n`);
     chmodSync(path.join(bin, name), 0o755);
@@ -60,7 +62,8 @@ cat "$f"`,
     "git",
     `[ "$1" = -C ] && shift 2
 case "$1" in
-  show) cat "$root/code/package.json" ;;
+  show) case "$2" in *merge-uncategorized.ts) cat "$root/merge.ts" ;; *) cat "$root/code/package.json" ;; esac ;;
+  log) cat "$root/subjects" ;;
   archive) tar -cf - -C "$root/code" package.json ;;
   merge-base) exit \${FAKE_NOT_ON_MAIN:-0} ;;
 esac
@@ -181,6 +184,34 @@ describe("live.sh update", () => {
     expect(r.out).toContain("LIVE NOW:");
     expect(r.out).toContain("Next:");
     expect(r.code).toBe(1);
+  });
+
+  it.each([
+    ["without the crash fix", "merge.ts", "AND name NOT LIKE 'sqlite_%'", "crash fix (HQ 6603)"],
+    ["before the PayPal fix", "subjects", "Text false (HQ 6640) (#10)\n", "PayPal fix (HQ 6656)"],
+    [
+      "that only mentions the PayPal fix",
+      "subjects",
+      "Wait for HQ 6656 before updating (HQ 6603) (#11)\n",
+      "PayPal fix (HQ 6656)",
+    ],
+  ])("refuses a commit %s", (_name, file, text, why) => {
+    const box = sandbox();
+    writeFileSync(path.join(box.root, file), text);
+    const r = box.run("live.sh", ["update", SHA], { input: go });
+    expect(r.out).toContain(why);
+    expect(r.calls).toBe("");
+    expect(r.code).toBe(1);
+  });
+
+  it("accepts the PayPal fix merged with a merge commit", () => {
+    const box = sandbox();
+    writeFileSync(
+      path.join(box.root, "subjects"),
+      "Merge pull request #12 from example/hq/task-6656\n",
+    );
+    const r = box.run("live.sh", ["update", SHA], { answers: [OLD, NEW], input: go });
+    expect(r.out).toContain("DONE.");
   });
 
   it("refuses a short commit", () => {
