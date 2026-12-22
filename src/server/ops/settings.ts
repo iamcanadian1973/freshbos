@@ -32,6 +32,8 @@ import {
   isValidTimezone,
   fiscalYearFrom,
   getBusinessProfile,
+  isOff,
+  isOn,
   readSettings,
   redactSettings,
   writeSettingsSection,
@@ -287,6 +289,26 @@ export const PAYMENT_GATEWAY_FIELDS = [
   "paypalSandbox",
 ] as const;
 
+/**
+ * The update with each gateway field as it will be saved, so the password check and the save see the
+ * same value: the sandbox switch a real true or false, the rest trimmed text (only spaces is blank).
+ * Anything else is refused.
+ */
+function gatewayFieldsAsSaved(body: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...body };
+  for (const key of PAYMENT_GATEWAY_FIELDS) {
+    if (!Object.hasOwn(out, key)) continue;
+    const value = out[key];
+    if (key === "paypalSandbox") {
+      if (!isOn(value) && !isOff(value))
+        throw new OpError(400, "PayPal Environment must be sandbox (true) or live (false)");
+      out[key] = isOn(value);
+    } else if (typeof value === "string") out[key] = value.trim();
+    else if (value !== null) throw new OpError(400, `${key} must be text`);
+  }
+  return out;
+}
+
 /** The gateway fields this update changes. A blank secret is "unchanged"; `null` clears it. */
 function changedGatewayFields(
   current: Record<string, unknown>,
@@ -313,6 +335,9 @@ export const updateSection = defineOp({
     const auth = ctx.session!;
     if (!isEditableSection(section))
       throw new OpError(400, `Unknown settings section '${section}'`);
+    // A list would replace the whole section: the keys and the sandbox switch, with no password.
+    if (section === "payments" && Array.isArray(body))
+      throw new OpError(400, "Payment settings must be an object");
     if (!Array.isArray(body)) {
       const cur = body.defaultCurrency ?? body.baseCurrencyCode;
       if (
@@ -354,7 +379,7 @@ export const updateSection = defineOp({
         }
         // The owner's password (and code) confirm a key change: never stored with the settings.
         const { password, code, ...fields } = body;
-        body = fields;
+        body = gatewayFieldsAsSaved(fields);
         const current = (readSettings(ctx.db) as Record<string, unknown>).payments;
         const changed = changedGatewayFields(isRecord(current) ? current : {}, body);
         if (changed.length > 0) {

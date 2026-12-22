@@ -4,7 +4,8 @@
 // off. Fictional data only.
 import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it } from "vite-plus/test";
-import { readSettings } from "../settings-store";
+import { readSettings, writeSettingsSection } from "../settings-store";
+import { getPayPalStatus } from "./public-shared";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
 
 type TestApp = ReturnType<typeof createTestApp>;
@@ -174,4 +175,124 @@ describe("Settings → Payments gateway keys", () => {
     expect(ok.status, JSON.stringify(ok.json)).toBe(200);
     expect(payments(t).stripeSecretKey).toBe("sk_test_twofactor1");
   });
+});
+
+describe("Gateway fields are judged by what is saved, not their type (HQ 6656)", () => {
+  const sandbox = (t: TestApp) => getPayPalStatus({ db: t.db }).sandbox;
+  const put = (t: TestApp, body: unknown) => t.request("PUT", "/api/settings/payments", body);
+
+  /** Sandbox on and keys saved by the owner, then signed in as `role`. */
+  async function inSandbox(role: "owner" | "admin") {
+    const t = await setUp();
+    const saved = await put(t, {
+      stripeSecretKey: "sk_test_owner0001",
+      stripeWebhookSecret: "whsec_owner0001",
+      paypalClientSecret: "paypal-secret-owner",
+      paypalSandbox: true,
+      password: TEST_OWNER.password,
+    });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+    if (role === "admin") t.setCookie(await inviteAdmin(t));
+    return t;
+  }
+
+  it.each(["owner", "admin"] as const)('%s: the text "true" stays sandbox', async (role) => {
+    const t = await inSandbox(role);
+    expect((await put(t, { paypalSandbox: "true" })).status).toBe(200);
+    expect(sandbox(t)).toBe(true);
+    expect(payments(t).paypalSandbox).toBe(true);
+  });
+
+  it.each([
+    ["owner", {}],
+    ["admin", { password: "admin-password-123" }],
+  ] as const)('%s: the text "false" does not get past the password', async (role, auth) => {
+    const t = await inSandbox(role);
+    for (const value of ["false", 0, "0", false]) {
+      expect((await put(t, { paypalSandbox: value, ...auth })).status, String(value)).toBe(403);
+      expect(sandbox(t)).toBe(true);
+    }
+  });
+
+  it('the owner switches with their password, by text too: "true" is sandbox, "false" live', async () => {
+    const t = await setUp();
+    for (const [value, expected] of [
+      ["true", true],
+      ["false", false],
+    ] as const) {
+      const res = await put(t, { paypalSandbox: value, password: TEST_OWNER.password });
+      expect(res.status, JSON.stringify(res.json)).toBe(200);
+      expect(sandbox(t)).toBe(expected);
+      expect(payments(t).paypalSandbox).toBe(expected);
+    }
+  });
+
+  it("refuses a sandbox value that is not a clear yes or no", async () => {
+    const t = await inSandbox("owner");
+    for (const value of ["maybe", "", "TRUE", null, 2, {}]) {
+      const res = await put(t, { paypalSandbox: value, password: TEST_OWNER.password });
+      expect(res.status, JSON.stringify(value)).toBe(400);
+      expect(sandbox(t)).toBe(true);
+    }
+  });
+
+  it("reads a saved value as sandbox unless it is clearly off", async () => {
+    const t = await setUp();
+    // Never saved: live, as the Settings page has always shown it.
+    expect(sandbox(t)).toBe(false);
+    for (const [saved, expected] of [
+      ["true", true],
+      [1, true],
+      ["maybe", true],
+      ["False", true],
+      ["", true],
+      [false, false],
+      ["false", false],
+      [0, false],
+      ["0", false],
+      [null, false],
+    ] as const) {
+      writeSettingsSection(t.db, "payments", { paypalSandbox: saved });
+      expect(sandbox(t), JSON.stringify(saved)).toBe(expected);
+      // The Settings page is told the same.
+      const page = await t.request("GET", "/api/settings/payments");
+      expect(page.json.paypalSandbox === true, JSON.stringify(saved)).toBe(expected);
+    }
+  });
+
+  it.each(["owner", "admin"] as const)(
+    "%s: a key of only spaces leaves the saved key alone",
+    async (role) => {
+      const t = await inSandbox(role);
+      const res = await put(t, {
+        stripeSecretKey: "   ",
+        stripeWebhookSecret: " ",
+        paypalClientSecret: "  ",
+      });
+      expect(res.status, JSON.stringify(res.json)).toBe(200);
+      expect(payments(t)).toMatchObject({
+        stripeSecretKey: "sk_test_owner0001",
+        stripeWebhookSecret: "whsec_owner0001",
+        paypalClientSecret: "paypal-secret-owner",
+      });
+    },
+  );
+
+  it("refuses a key or ID that is not text, so none is saved without the password", async () => {
+    const t = await inSandbox("admin");
+    for (const field of ["stripePublishableKey", "paypalClientId", "paypalWebhookId"]) {
+      expect((await put(t, { [field]: 12345 })).status, field).toBe(400);
+      expect(payments(t)[field]).toBeUndefined();
+    }
+  });
+
+  it.each(["owner", "admin"] as const)(
+    "%s: a list instead of the settings does not wipe the keys or leave sandbox",
+    async (role) => {
+      const t = await inSandbox(role);
+      expect((await put(t, [])).status).toBe(400);
+      expect(sandbox(t)).toBe(true);
+      expect(payments(t).stripeSecretKey).toBe("sk_test_owner0001");
+    },
+  );
 });

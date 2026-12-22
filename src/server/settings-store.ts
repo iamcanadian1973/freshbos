@@ -336,6 +336,10 @@ export function readSettings(db: DatabaseClient): AllSettings {
         v === null ? v : isOn(v),
       ]),
     );
+  // PayPal is live only when the sandbox switch was never saved or is clearly off. Anything else
+  // saved, such as the text "true", is sandbox (HQ 6656).
+  const sandbox = merged.payments?.paypalSandbox;
+  if (sandbox !== undefined && sandbox !== null) merged.payments.paypalSandbox = !isOff(sandbox);
   merged.notifications = offAsText(merged.notifications);
   merged["recurring-templates"] = offAsText(merged["recurring-templates"]);
   return merged;
@@ -390,6 +394,11 @@ function ensureSettingsRow(db: DatabaseClient) {
  */
 export function isOn(value: unknown): boolean {
   return value === true || value === "true" || value === 1 || value === "1";
+}
+
+/** The clear "no" values that match isOn. A value that is neither is not an answer. */
+export function isOff(value: unknown): boolean {
+  return value === false || value === "false" || value === 0 || value === "0";
 }
 
 /** Writes one settings section. Returns the stored (unredacted) section. */
