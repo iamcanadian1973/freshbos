@@ -191,9 +191,12 @@ export function mergeUncategorizedCategories(
   if (merged.size === 0)
     return { keptSourceId: kept.source_id, mergedSourceIds: [], skippedSourceIds: skipped };
 
+  // Not Cloudflare's `_cf_*` tables: a Durable Object answers "not authorized" to reading them.
   const tables = (
     db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'",
+      )
       .all() as Array<{ name: string }>
   )
     .map((t) => t.name)
