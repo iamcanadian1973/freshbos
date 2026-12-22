@@ -86,6 +86,19 @@ describe('the text "false" never turns emailing or charging on (HQ 6640)', () =>
     expect(made.rawJson.onlinePaymentsEnabled).toBe(false);
   });
 
+  it("unbilled time and expenses are not added to a recurring invoice", () => {
+    const { make } = setup();
+    const unbilled = (value: unknown) =>
+      make("recurringProfiles", {
+        clientSourceId: "c-acme",
+        nextDate: "2999-01-01",
+        lines: [{ name: "Hosting", qty: 1, unitCost: 100 }],
+        unbilled: { time: value, expenses: value },
+      }).rawJson.unbilled;
+    for (const value of OFF) expect([value, unbilled(value)]).toEqual([value, null]);
+    for (const value of ON) expect(unbilled(value)).toMatchObject({ time: true, expenses: true });
+  });
+
   it("checkout links: off stays off, new and saved", () => {
     const { make, change } = setup();
     const link = (body: Rec) => make("checkoutLinks", { name: "Setup fee", amount: 50, ...body });

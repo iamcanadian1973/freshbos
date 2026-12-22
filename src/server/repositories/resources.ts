@@ -713,10 +713,10 @@ function templateOptionsRaw(body: Record<string, unknown>): Record<string, unkno
   if ("unbilled" in body) {
     const u = isRecord(body.unbilled) ? body.unbilled : null;
     out.unbilled =
-      u && (u.time || u.expenses)
+      u && (isOn(u.time) || isOn(u.expenses))
         ? {
-            time: Boolean(u.time),
-            expenses: Boolean(u.expenses),
+            time: isOn(u.time),
+            expenses: isOn(u.expenses),
             format: u.format === "grouped" || u.format === "simple" ? u.format : "detailed",
           }
         : null;
