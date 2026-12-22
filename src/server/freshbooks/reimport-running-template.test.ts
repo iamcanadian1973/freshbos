@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import * as schema from "../../db/schema";
 import { APP_NAME } from "../../shared/app-info";
 import { addMonths, runProfile, runRecurringStep } from "../recurring/recurring";
+import { businessToday, loadReportBusinessInfo } from "../repositories/business-info";
 import { configureEmailBinding } from "../services/email-service";
 import { writeSettingsSection } from "../settings-store";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
@@ -141,7 +142,8 @@ describe("overwriting imported records when a template has issued in Freshbos", 
 
 it("overwriting while the scheduler is emailing keeps the template it is on, and bills the next from the new copy", async () => {
   const s = await runningTemplate(6);
-  const today = new Date().toISOString().slice(0, 10);
+  // The business's date, as the scheduler sees it: after 5pm Mountain, UTC is already tomorrow.
+  const today = businessToday(loadReportBusinessInfo(t.db));
   // The template after it in the list: due too, and never issued here.
   const waiting = "41003";
   const all = () => t.db.select().from(schema.recurringProfiles).all();

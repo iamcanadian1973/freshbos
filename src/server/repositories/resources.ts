@@ -4664,7 +4664,7 @@ function lineTaxSlots(
   const taxRate2 = num(l.taxPercent2 ?? l.taxRate2 ?? l.tax_rate_2 ?? l.taxAmount2 ?? 0);
   const said = l.compoundedTax ?? l.compounded_tax;
   if ((said !== undefined && said !== null) || !isCompound)
-    return { taxName1, taxRate1, taxName2, taxRate2, compoundedTax: Boolean(said) };
+    return { taxName1, taxRate1, taxName2, taxRate2, compoundedTax: isOn(said) };
   const { swap, compounded } = lineCompounding({ taxName1, taxName2 }, isCompound);
   return swap
     ? {
@@ -8524,7 +8524,7 @@ function createTypedResourceImpl(
         throw httpError(400, "Enter the expense amount");
       const enteredAmount = checkedAmount(body.amount, "Amount", {}, currency);
       const dateVal = str(body.date) ?? today;
-      const billable = Boolean(body.billable ?? false);
+      const billable = isOn(body.billable);
       const vendor = str(body.vendor);
       const notes = str(body.notes ?? body.description) ?? "";
       // Not sent: the project's default markup for its expenses (#578).
@@ -8752,7 +8752,7 @@ function createTypedResourceImpl(
       assertUniqueTaxName(db, name);
       const amount = str(body.amount ?? body.rate ?? "0") ?? "0";
       const number = str(body.number ?? body.taxNumber);
-      const compound = Boolean(body.compound ?? false);
+      const compound = isOn(body.compound);
       const rawJson = {
         id: numId,
         taxid: numId,
@@ -8860,7 +8860,7 @@ function createTypedResourceImpl(
           internal,
           projectManagerId: str(body.projectManagerId ?? body.project_manager_id),
           // Internal projects have no client to invite.
-          clientAccess: !internal && Boolean(body.clientAccess ?? false),
+          clientAccess: !internal && isOn(body.clientAccess),
           billedAmount: "0.00",
           billedStatus: "unbilled",
           complete: false,
@@ -8882,7 +8882,7 @@ function createTypedResourceImpl(
       const sourceId = nextNumericSourceId(db, services);
       const numId = Number(sourceId) || 0;
       const name = str(body.name ?? body.title) ?? "Service";
-      const billable = Boolean(body.billable ?? true);
+      const billable = isOn(body.billable ?? true);
       const currency = str(body.currencyCode ?? body.currency_code) ?? baseCurrency;
       const rateVal = checkedFmt2(body.rate ?? body.amount ?? 0, currency);
       const tax1 = str(body.tax1 ?? body.tax1SourceId ?? body.taxSourceId ?? body.tax_id);
@@ -8951,7 +8951,7 @@ function createTypedResourceImpl(
       const numId = Number(sourceId) || 0;
       const name = str(body.name ?? body.tname ?? body.title) ?? "Task";
       const description = str(body.description ?? body.tdesc) ?? "";
-      const billable = Boolean(body.billable ?? true);
+      const billable = isOn(body.billable ?? true);
       const currency = str(body.currencyCode) ?? baseCurrency;
       const rateVal = checkedFmt2(body.rateAmount ?? body.rate ?? body.amount ?? 0, currency);
       const rawJson = {
@@ -9010,7 +9010,7 @@ function createTypedResourceImpl(
       const startedAt = str(body.startedAt ?? body.started_at ?? body.date) ?? nowIso;
       assertEntryStart(startedAt);
       const localStartedAt = entryLocalStart(startedAt, biz.timezone);
-      const billable = Boolean(body.billable ?? true);
+      const billable = isOn(body.billable ?? true);
       const billed = Boolean(body.billed ?? false);
       const note = str(body.note ?? body.notes ?? body.description) ?? "";
 
@@ -9036,7 +9036,7 @@ function createTypedResourceImpl(
         duration,
         timer: !isLogged ? { id: numId, is_running: true } : null,
         // "Apply to retainer" (on unless turned off): src/server/repositories/retainer-usage.ts.
-        ...(body.applyToRetainer === false ? { apply_to_retainer: false } : {}),
+        ...(isOn(body.applyToRetainer ?? true) ? {} : { apply_to_retainer: false }),
       };
 
       db.insert(timeEntries)
@@ -10999,7 +10999,7 @@ function updateTypedResourceImpl(
       const fromMinor = (m: number) => fromMinorAt(m, expenseScale);
       const dateVal = str(body.date) ?? (existing.date as string | null);
       const billable =
-        body.billable !== undefined ? Boolean(body.billable) : Boolean(existing.billable);
+        body.billable !== undefined ? isOn(body.billable) : Boolean(existing.billable);
       const markupPercent = has("markupPercent", "markup_percent")
         ? checkedMarkup(body.markupPercent ?? body.markup_percent ?? 0)
         : ((existing.markupPercent as string | null) ?? "0");
@@ -11376,7 +11376,7 @@ function updateTypedResourceImpl(
           ? str(body.number ?? body.taxNumber)
           : (existing.number as string | null);
       const compound =
-        body.compound !== undefined ? Boolean(body.compound) : Boolean(existing.compound);
+        body.compound !== undefined ? isOn(body.compound) : Boolean(existing.compound);
       const nextRaw = {
         ...prevRaw,
         name,
@@ -11518,7 +11518,7 @@ function updateTypedResourceImpl(
       // Project form clears the toggle when the client is changed).
       const clientAccessSet =
         body.clientAccess !== undefined
-          ? Boolean(body.clientAccess) && Boolean(clientSourceId)
+          ? isOn(body.clientAccess) && Boolean(clientSourceId)
           : clientChanged
             ? false
             : undefined;
@@ -11591,7 +11591,7 @@ function updateTypedResourceImpl(
           ? str(body.name ?? body.title)
           : (existing.name as string | null);
       const billable =
-        body.billable !== undefined ? Boolean(body.billable) : Boolean(existing.billable);
+        body.billable !== undefined ? isOn(body.billable) : Boolean(existing.billable);
       const visibilityState =
         requestedVis !== undefined ? requestedVis : (existing.visibilityState as number | null);
       const nextRaw: Record<string, unknown> = {
@@ -11651,7 +11651,7 @@ function updateTypedResourceImpl(
           ? str(body.description ?? body.tdesc)
           : (existing.description as string | null);
       const billable =
-        body.billable !== undefined ? Boolean(body.billable) : Boolean(existing.billable);
+        body.billable !== undefined ? isOn(body.billable) : Boolean(existing.billable);
       const prevRate = isRecord(prevRaw.rate) ? prevRaw.rate : {};
       const taskCurrency = str(body.currencyCode) ?? str(prevRate.code) ?? baseCurrency;
       const rateAmount =
@@ -11694,7 +11694,7 @@ function updateTypedResourceImpl(
           ? str(body.note ?? body.notes ?? body.description)
           : (existing.note as string | null);
       const billable =
-        body.billable !== undefined ? Boolean(body.billable) : Boolean(existing.billable);
+        body.billable !== undefined ? isOn(body.billable) : Boolean(existing.billable);
       const billed = body.billed !== undefined ? Boolean(body.billed) : Boolean(existing.billed);
       const isLogged =
         (body.isLogged ?? body.is_logged) !== undefined
@@ -11791,7 +11791,8 @@ function updateTypedResourceImpl(
         if (billable !== Boolean(existing.billable)) changed.push("billable flag");
         if (projectSourceId !== (existing.projectSourceId ?? null)) changed.push("project");
         if (clientSourceId !== (existing.clientSourceId ?? null)) changed.push("client");
-        if (!billed || body.applyToRetainer === false || invoiceSourceId) changed.push("retainer");
+        if (!billed || !isOn(body.applyToRetainer ?? true) || invoiceSourceId)
+          changed.push("retainer");
         if (changed.length > 0)
           throw httpError(
             409,
@@ -11854,7 +11855,7 @@ function updateTypedResourceImpl(
         task_id: taskSourceId ? Number(taskSourceId) || taskSourceId : null,
         identity_id: identitySourceId,
         ...(body.applyToRetainer !== undefined
-          ? { apply_to_retainer: Boolean(body.applyToRetainer) }
+          ? { apply_to_retainer: isOn(body.applyToRetainer) }
           : {}),
       };
       // Drop any cached timer/import service label when the service changes so lists show the new one.
@@ -11894,7 +11895,7 @@ function updateTypedResourceImpl(
         duration !== existing.duration ||
         activeTimer !== Boolean(existing.activeTimer) ||
         billed !== Boolean(existing.billed) ||
-        (body.applyToRetainer !== undefined && Boolean(body.applyToRetainer) !== prevApply);
+        (body.applyToRetainer !== undefined && isOn(body.applyToRetainer) !== prevApply);
       if ((!billed || retainerTime) && retainerInputsChanged) syncTimeEntryRetainer(db, sourceId);
       if (projectSourceId) recomputeProjectTotals(db, projectSourceId);
       if (existing.projectSourceId && existing.projectSourceId !== projectSourceId)

@@ -3,10 +3,14 @@
  * emails a client or takes their money (HQ 6640).
  */
 import { afterEach, describe, expect, it } from "vite-plus/test";
-import { readNotificationSettings } from "../notifications/notification-emails";
+import {
+  deliverNotificationEmails,
+  readNotificationSettings,
+} from "../notifications/notification-emails";
 import { autoApplyCreditsEnabled } from "../recurring/recurring";
+import { configureEmailBinding } from "../services/email-service";
 import { readSettings, writeSettingsSection } from "../settings-store";
-import { createTestApp } from "../test-utils";
+import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
 import { createTypedResource, updateTypedResource } from "./resources";
 import type { ResourceName } from "./resources";
 
@@ -14,6 +18,7 @@ let apps: Array<ReturnType<typeof createTestApp>> = [];
 afterEach(() => {
   for (const a of apps) a.close();
   apps = [];
+  configureEmailBinding(null);
 });
 
 type Rec = Record<string, any>;
@@ -162,5 +167,125 @@ describe('the text "false" never turns emailing or charging on (HQ 6640)', () =>
     for (const value of ["false", false, 0, "0"])
       expect([value, stripe(value)]).toEqual([value, false]);
     for (const value of ON) expect([value, stripe(value)]).toEqual([value, true]);
+  });
+
+  // Client Access emails the client about the team's posts in the project.
+  it.each(["create", "update"] as const)(
+    "project Client Access sent as off on %s: the client gets no email about a post",
+    async (when) => {
+      const { t } = setup();
+      await t.request("POST", "/api/setup", { business: TEST_BUSINESS, owner: TEST_OWNER });
+      const sends: string[] = [];
+      configureEmailBinding({
+        send: async (m) => {
+          sends.push(m.to.join(","));
+          return { messageId: "<m@example.com>" };
+        },
+      });
+      writeSettingsSection(t.db, "emails", {
+        provider: "cloudflare",
+        smtpFrom: "billing@example.com",
+      });
+      const client = await t.request("POST", "/api/resources/clients", {
+        organization: "Globex",
+        email: "ap@example.com",
+      });
+      const clientSourceId = client.json.data.sourceId as string;
+      /** Whether a team post on a project saved with `clientAccess: value` reaches the client. */
+      const emailed = async (value: unknown) => {
+        const made = await t.request("POST", "/api/resources/projects", {
+          title: "Website",
+          clientSourceId,
+          ...(when === "create" ? { clientAccess: value } : {}),
+        });
+        const id = made.json.data.sourceId as string;
+        if (when === "update")
+          await t.request("PUT", `/api/resources/projects/${id}`, { clientAccess: value });
+        sends.length = 0;
+        const post = await t.request("POST", `/api/projects/${id}/comments`, { body: "News" });
+        expect(post.status, JSON.stringify(post.json)).toBeLessThan(300);
+        await deliverNotificationEmails({ db: t.db, sqlite: t.sqlite }, {});
+        return sends.includes("ap@example.com");
+      };
+      for (const value of ["false", false, 0, "0", "no"])
+        expect([value, await emailed(value)]).toEqual([value, false]);
+      for (const value of ON) expect([value, await emailed(value)]).toEqual([value, true]);
+    },
+  );
+
+  it("time kept off a retainer does not use up the client's hours", () => {
+    const { make, change } = setup();
+    make("retainers", {
+      clientSourceId: "c-acme",
+      startDate: "2026-01-01",
+      amount: 1000,
+      hours: 10,
+    });
+    const entry = (body: Rec) =>
+      make("timeEntries", {
+        clientSourceId: "c-acme",
+        date: "2026-06-01",
+        duration: 3600,
+        ...body,
+      });
+    for (const value of ["false", false, 0, "0", "no"]) {
+      const made = entry({ applyToRetainer: value });
+      expect([value, made.billed]).toEqual([value, false]);
+      const saved = change("timeEntries", made.sourceId, {
+        applyToRetainer: value,
+        duration: 7200,
+      });
+      expect([value, saved.billed]).toEqual([value, false]);
+      // Non-billable time never draws a retainer down.
+      const free = entry({ billable: value });
+      expect([value, free.billable, free.billed]).toEqual([value, false, false]);
+    }
+    for (const value of [...ON, null, undefined])
+      expect([value, entry({ applyToRetainer: value }).billed]).toEqual([value, true]);
+  });
+
+  it('"false" never makes an expense, service or task billable', () => {
+    const { make, change } = setup();
+    const bodies: Array<[ResourceName, Rec]> = [
+      ["expenses", { amount: 10, clientSourceId: "c-acme" }],
+      ["services", { name: "Design" }],
+      ["tasks", { name: "Review" }],
+    ];
+    for (const [resource, body] of bodies) {
+      const made = make(resource, { ...body, name: `${resource} off`, billable: "false" });
+      expect([resource, made.billable]).toEqual([resource, false]);
+      const saved = change(resource, made.sourceId, { billable: "false" });
+      expect([resource, saved.billable]).toEqual([resource, false]);
+      expect([resource, change(resource, made.sourceId, { billable: "true" }).billable]).toEqual([
+        resource,
+        true,
+      ]);
+    }
+  });
+
+  it('"false" never compounds a tax, which would charge the client more', () => {
+    const { make, change } = setup();
+    const tax = make("taxes", { name: "PST", amount: "7", compound: "false" });
+    expect(tax.compound).toBe(false);
+    expect(change("taxes", tax.sourceId, { compound: "false" }).compound).toBe(false);
+    const total = (compoundedTax: unknown) =>
+      make("invoices", {
+        clientSourceId: "c-acme",
+        lines: [
+          {
+            name: "Hosting",
+            qty: 1,
+            unitCost: 100,
+            taxName1: "GST",
+            taxPercent1: 5,
+            taxName2: "QST",
+            taxPercent2: 10,
+            compoundedTax,
+          },
+        ],
+      }).amount;
+    expect(total("false")).toBe(total(false));
+    expect(total("true")).toBe(total(true));
+    expect(total(true)).not.toBe(total(false));
   });
 });
