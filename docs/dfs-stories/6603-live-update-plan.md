@@ -27,7 +27,7 @@ Kyle can update billing.digitalfusionstudios.com (Worker `freshbos-billing`) fro
 
 Before: PR 10 (HQ 6640) and this story's PR are merged. `<COMMIT>` is the full merge commit of the later one. Build time is a few minutes with the old app still serving; the database changes run on the first request (0.3 s on 5,000 invoices and 13,500 expenses). Allow 20 minutes, at a time nobody is typing into the app.
 
-Folder for every line: `/Users/kylerumble/Projects/freshbos`
+Folder for every line: `~/Projects/freshbos`
 
 | Step | Do                                                                                                                       | See                                                | Stop if                               |
 | ---- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- | ------------------------------------- |
@@ -77,6 +77,8 @@ Made-up books in the 0.2.0 build (workerd, this Mac): 8 clients, 20 invoices, 3 
 - Undo build on updated and on half-updated data: starts, signs in, lists the restore point.
 - Database put back to before the update: every listed record and report equals the first state.
 - Restoring the backup file in the undone app, then updating again: works.
+
+The same run on this branch combined with PR 10 (head `32acdb92`) gave the same results, and all 5,942 tests passed. Without PR 10, `reimport-running-template.test.ts` fails after 5pm Mountain (a clock fault in the test that PR 10 fixes).
 
 Evidence: HQ evidence folder `6603`.
 
