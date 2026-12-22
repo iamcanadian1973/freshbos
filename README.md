@@ -40,7 +40,7 @@ All screenshots use fictional demo data from `pnpm run seed:demo`.
 
 - **Invoices and estimates:** taxes, discounts, deposits, partial payments, attachments, and a client portal where clients view, accept, comment and pay
 - **Agreements** your clients e-sign, with templates, several signers, a countersignature and a signed PDF with an audit trail ([docs](docs/agreements.md))
-- **Recurring invoices** issued and emailed on schedule, with automatic card charging ([docs](docs/recurring-invoices.md))
+- **Recurring invoices** issued on schedule, as drafts or emailed, with automatic card charging ([docs](docs/recurring-invoices.md))
 - **Reminders and late fees**, payment receipts and owner notifications
 - **Payments** recorded by hand or through Stripe or PayPal, with refunds, AutoPay (cards and bank accounts) and Charge card
 - **Expenses:** receipt scanning, emailed-in receipts, AI categorization and recurring expenses ([receipts](docs/receipts.md), [AI](docs/ai-categorization.md), [recurring](docs/recurring-expenses.md))
