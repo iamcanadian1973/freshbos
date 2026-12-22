@@ -18,6 +18,7 @@ stop() {
   echo
   echo "STOP: $1"
   echo "There is NO finished backup. Do not update. Next: send Tim this screen."
+  echo "Also delete any freshbos-backup file left in $FROM: it has your scrambled passwords in it."
   exit 1
 }
 
@@ -37,6 +38,7 @@ esac
 DEST="$ROOT/$(date +%Y-%m-%d_%H%M)-fusionbooks-before-update"
 mkdir -p "$DEST/files" || stop "could not make the backup folder."
 chmod 700 "$DEST"
+rm -f "$DEST/finished" # a second run in the same minute uses this folder again
 cp "$FILE" "$DEST/database.sql" || stop "could not copy the backup file."
 cmp -s "$FILE" "$DEST/database.sql" || stop "the copy differs from the download."
 
@@ -80,6 +82,8 @@ fi
 
 # It holds password hashes: leave no copy in Downloads.
 rm -f "$FILE"
+# Last of all: live.sh will not update without this file.
+: >"$DEST/finished" || stop "could not mark the backup finished."
 echo
 echo "BACKUP OK"
 echo "  Folder:   $DEST"

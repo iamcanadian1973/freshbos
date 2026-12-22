@@ -11,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -109,6 +110,17 @@ exit 0`,
   return { root, run };
 }
 
+/** A backup folder as backup.sh leaves it; without `finished` it is a failed one. */
+function backupFolder(root: string, { hoursOld = 1, finished = true } = {}) {
+  const folder = path.join(root, "drive/backups/client/2026-12-21_0900-fusionbooks-before-update");
+  mkdirSync(folder, { recursive: true });
+  const file = path.join(folder, finished ? "finished" : "database.sql");
+  writeFileSync(file, "");
+  const then = new Date(Date.now() - hoursOld * 3_600_000);
+  utimesSync(file, then, then);
+  return folder;
+}
+
 describe("live.sh check", () => {
   it.each([
     [OLD, "OLD version (version 0.2.0, commit fdc4684)"],
@@ -125,12 +137,52 @@ describe("live.sh check", () => {
   ])("says what is live for %s", (reply, said) => {
     expect(sandbox().run("live.sh", ["check"], { answers: [reply] }).out).toContain(said);
   });
+
+  it.each([
+    ["the old version", OLD, "Next: nothing is updated", 0],
+    ["the undone version", UNDONE, "Next: restore the database", 0],
+    ["a newer version", NEW, "Next: just updated? Do the checks", 0],
+    ["a broken app", BROKEN, "Next: bash scripts/dfs-live/live.sh undo", 1],
+    ["no answer", NOTHING, "Next: wait 2 minutes", 1],
+    ["an odd answer", answer("", 502), "Next: wait 2 minutes", 1],
+    ["0.2.0 from an unknown commit", health("0.2.0", "1234567"), "Next: send Tim", 1],
+  ])("gives one next step for %s", (_name, reply, next, code) => {
+    const r = sandbox().run("live.sh", ["check"], { answers: [reply] });
+    expect(r.out.match(/^Next:.*$/gm)).toEqual([expect.stringContaining(next)]);
+    expect(r.code).toBe(code);
+  });
 });
 
 describe("live.sh update", () => {
-  const update = (options: Parameters<ReturnType<typeof sandbox>["run"]>[2]) =>
-    sandbox().run("live.sh", ["update", SHA], options);
+  const update = (options: Parameters<ReturnType<typeof sandbox>["run"]>[2]) => {
+    const box = sandbox();
+    backupFolder(box.root);
+    return box.run("live.sh", ["update", SHA], options);
+  };
   const go = "UPDATE\n";
+
+  it.each([
+    ["there is no backup", null],
+    ["the backup never finished", { finished: false }],
+    ["the backup is 13 hours old", { hoursOld: 13 }],
+  ])("refuses when %s", (_name, backup) => {
+    const box = sandbox();
+    if (backup) backupFolder(box.root, backup);
+    const r = box.run("live.sh", ["update", SHA], { input: go });
+    expect(r.out).toContain("no finished backup from the last 12 hours");
+    expect(r.out).toContain("LIVE NOW: the OLD version");
+    expect(r.out).toContain("Next: do the backup");
+    expect(r.calls).toBe("");
+    expect(r.code).toBe(1);
+  });
+
+  it("goes on with an 11 hour old backup and names its folder", () => {
+    const box = sandbox();
+    const folder = backupFolder(box.root, { hoursOld: 11 });
+    const r = box.run("live.sh", ["update", SHA], { answers: [OLD, NEW], input: go });
+    expect(r.out).toContain(folder);
+    expect(r.out).toContain("DONE.");
+  });
 
   it("puts the tested commit on the one account and says the new version is live", () => {
     const r = update({ answers: [OLD, OLD, NEW], input: go });
@@ -210,6 +262,7 @@ describe("live.sh update", () => {
       path.join(box.root, "subjects"),
       "Merge pull request #12 from example/hq/task-6656\n",
     );
+    backupFolder(box.root);
     const r = box.run("live.sh", ["update", SHA], { answers: [OLD, NEW], input: go });
     expect(r.out).toContain("DONE.");
   });
@@ -289,7 +342,8 @@ describe.skipIf(!hasSqlite)("backup.sh", () => {
   }
 
   it("keeps the database and the files, and reads them back", () => {
-    const { root, download, result } = withDownload(sql);
+    const box = withDownload(sql);
+    const { root, download, result } = box;
     expect(result.out).toContain("BACKUP OK");
     expect(result.out).toContain("Uploaded files: 1");
     const kept = path.join(root, "drive/backups/client");
@@ -297,6 +351,10 @@ describe.skipIf(!hasSqlite)("backup.sh", () => {
     expect(readFileSync(path.join(kept, folder!, "database.sql"), "utf-8")).toBe(sql);
     expect(readFileSync(path.join(kept, folder!, "files/uploads/a.txt"), "utf-8")).toBe(receipt);
     expect(existsSync(download)).toBe(false);
+    expect(existsSync(path.join(kept, folder!, "finished"))).toBe(true);
+    // The update accepts what backup.sh really made.
+    const update = box.run("live.sh", ["update", SHA], { answers: [OLD, NEW], input: "UPDATE\n" });
+    expect(update.out).toContain("DONE.");
   });
 
   it.each([
@@ -307,10 +365,14 @@ describe.skipIf(!hasSqlite)("backup.sh", () => {
     ["an uploaded file is missing", sql, null, "could not download the file"],
     ["an uploaded file is damaged", sql, "something else", "came down damaged"],
   ])("says there is no backup when %s", (_name, text, stored, why) => {
-    const { download, result } = withDownload(text, stored);
+    const { root, download, result } = withDownload(text, stored);
     expect(result.out).toContain(why);
     expect(result.out).not.toContain("BACKUP OK");
     expect(existsSync(download)).toBe(text !== null);
+    expect(result.out).toContain("delete any freshbos-backup file");
+    const made = path.join(root, "drive/backups/client");
+    for (const folder of existsSync(made) ? readdirSync(made) : [])
+      expect(existsSync(path.join(made, folder, "finished"))).toBe(false);
     expect(result.code).toBe(1);
   });
 });

@@ -37,10 +37,12 @@ Folder for every line: `~/Projects/freshbos`
 | ---- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- | ------------------------------------- |
 | 1    | `git pull --ff-only && pnpm install --frozen-lockfile && pnpm exec cf auth login`                                        | the browser says signed in                         | any error                             |
 | 2    | App: Settings, Basic Information, Business Time Zone. Press Save Changes                                                 | `America/Vancouver` (pick it if not, then Save)    | it will not save                      |
-| 3    | App: Settings, Email Customization                                                                                       | SMTP Host is empty                                 | a server is filled in                 |
+| 3    | App: Settings, Email Customization                                                                                       | Outgoing Email says `Not configured`               | a server is filled in                 |
 | 4    | App: write down the number of clients and invoices, the Accounts Aging total, and the recurring list with its next dates |                                                    |                                       |
 | 5    | App: Settings, Backups, Download a backup. Then `bash scripts/dfs-live/backup.sh`                                        | `BACKUP OK` and the same client and invoice counts | anything else                         |
 | 6    | `bash scripts/dfs-live/live.sh update <COMMIT>` and type `UPDATE`                                                        | `LIVE NOW: the NEW version` and `DONE`             | anything else: follow its `Next` line |
+
+`backup.sh` writes a `finished` file last; step 6 refuses without one from the last 12 hours and names the folder it found. `live.sh check` ends with one `Next` line, and exits 1 when the app is broken, silent or unexpected. During step 6 or an undo, `cf` may ask “Would you like to continue?”: type `y`, unless the lines above it say secrets will be replaced.
 
 Undo: `bash scripts/dfs-live/live.sh undo`, type `UNDO`, then Settings, Backups, Restore points, "Before an update (database version 17 → …)", Restore.
 
@@ -49,7 +51,7 @@ Undo: `bash scripts/dfs-live/live.sh undo`, type `UNDO`, then Settings, Backups,
 1. Sign in with password and 2-step code.
 2. Clients, invoices and the Accounts Aging total match step 4.
 3. The recurring list shows the same profiles, the same send or draft or paused choice and the same next dates.
-4. Settings, Email Customization: SMTP Host still empty. Settings, Single Sign-On: off.
+4. Settings, Email Customization: Outgoing Email still says `Not configured`. Settings, Single Sign-On: off.
 
 ### Changes that are expected
 

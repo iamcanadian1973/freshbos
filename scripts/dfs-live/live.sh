@@ -16,6 +16,7 @@ HEALTH=https://billing.digitalfusionstudios.com/api/health
 OLD_COMMIT=fdc4684
 OLD_VERSION=0.2.0
 UNDO_COMMIT=undo684
+BACKUPS=${DFS_BACKUPS:-/Volumes/Agent Work/backups/digital-fusion-studios}
 TRIES=${DFS_LIVE_TRIES:-18}
 WAIT=${DFS_LIVE_WAIT:-10}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -86,6 +87,31 @@ say_live() {
     other) echo "LIVE NOW: $DETAIL (not the old 0.2.0)." ;;
     broken) echo "LIVE NOW: BROKEN ($DETAIL)." ;;
     *) echo "LIVE NOW: CANNOT TELL ($DETAIL)." ;;
+  esac
+}
+
+# The one next step after "check". A broken, silent or unexpected app is not success (exit 1).
+check_next() {
+  case $STATE in
+    old) echo "Next: nothing is updated. Run the update line (step 6) on your page again, or ask Tim." ;;
+    undo) echo "Next: restore the database (\"undo\" on your page). Already restored? Then do nothing." ;;
+    broken)
+      echo "Next: $ME undo"
+      exit 1
+      ;;
+    other)
+      case $DETAIL in
+        "version $OLD_VERSION,"*)
+          echo "Next: send Tim this screen."
+          exit 1
+          ;;
+      esac
+      echo "Next: just updated? Do the checks on your page (step 7). Anything else: send Tim this screen."
+      ;;
+    *)
+      echo "Next: wait 2 minutes, run this check again, and send Tim the screen."
+      exit 1
+      ;;
   esac
 }
 
@@ -168,13 +194,21 @@ update() {
     exit 0
   fi
   [ "$STATE" = old ] || [ "$STATE" = undo ] || stop "the live site is not on 0.2.0, so this update does not apply."
+  # backup.sh writes "finished" last, so a half-made backup does not count.
+  local backup
+  backup=$(find "$BACKUPS" -mindepth 2 -maxdepth 2 -path '*-fusionbooks-before-update/finished' \
+    -mmin -720 2>/dev/null | sort | tail -1)
+  backup=${backup%/finished}
+  [ -n "$backup" ] || stop "there is no finished backup from the last 12 hours in $BACKUPS." \
+    "do the backup (step 5 on your page), then run this line again."
   say_live
   build "$sha" "$sha"
   echo
   echo "Before you go on, all three must be true:"
-  echo "  1. backup.sh said BACKUP OK today."
+  echo "  1. This finished backup is the one you just made:"
+  echo "     $backup"
   echo "  2. Settings > Basic Information > Business Time Zone shows America/Vancouver."
-  echo "  3. Settings > Email has no mail server filled in."
+  echo "  3. Settings > Email says 'Not configured' beside Outgoing Email."
   ask UPDATE
   deploy
   wait_for new
@@ -237,6 +271,7 @@ case ${1:-} in
     need_tools
     read_live
     say_live
+    check_next
     ;;
   update) update "${2:-}" ;;
   undo) undo ;;
