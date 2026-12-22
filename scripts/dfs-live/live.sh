@@ -5,6 +5,7 @@
 #   bash scripts/dfs-live/live.sh update <commit>  0.2.0 -> the tested commit (full 40 characters)
 #   bash scripts/dfs-live/live.sh undo             the code back to 0.2.0 (then restore the database)
 #
+# Written for the one update from 0.2.0 (December 2026).
 # Cloudflare's Rollback button can't undo this update (the new version adds a Durable Object), so
 # "undo" deploys 0.2.0 plus an empty stand-in for it (undo-0.2.0.patch). Every run ends by reading
 # the live site and saying which version is on: a deploy can report failure and still have worked.
@@ -82,7 +83,7 @@ say_live() {
     old) echo "LIVE NOW: the OLD version ($DETAIL)." ;;
     undo) echo "LIVE NOW: the OLD version, put back by undo ($DETAIL)." ;;
     new) echo "LIVE NOW: the NEW version ($DETAIL)." ;;
-    other) echo "LIVE NOW: $DETAIL. This script does not know that one." ;;
+    other) echo "LIVE NOW: $DETAIL (not the old 0.2.0)." ;;
     broken) echo "LIVE NOW: BROKEN ($DETAIL)." ;;
     *) echo "LIVE NOW: CANNOT TELL ($DETAIL)." ;;
   esac
@@ -180,8 +181,8 @@ update() {
       ;;
     broken) echo "Next: $ME undo" ;;
     old | undo)
-      echo "The update did not go on. Your data was not touched."
-      echo "Next: send Tim this screen."
+      echo "The update is not showing: the old version still answers."
+      echo "Next: wait 2 minutes, then run: $ME check   (and send Tim the screen)"
       ;;
     *) echo "Next: wait 2 minutes, then run: $ME check   (and send Tim the screen)" ;;
   esac

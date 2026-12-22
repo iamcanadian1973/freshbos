@@ -110,7 +110,7 @@ describe("live.sh check", () => {
   it.each([
     [OLD, "OLD version (version 0.2.0, commit fdc4684)"],
     [UNDONE, "put back by undo"],
-    [health("9.9.9", "1234567"), "does not know that one"],
+    [health("9.9.9", "1234567"), "version 9.9.9, commit 1234567 (not the old 0.2.0)"],
     [BROKEN, "LIVE NOW: BROKEN"],
     [NOTHING, "CANNOT TELL (no answer"],
     [answer("<html>Error 1101</html>"), "CANNOT TELL (odd answer from the site (HTTP 200))"],
@@ -143,9 +143,9 @@ describe("live.sh update", () => {
     expect(r.code).toBe(0);
   });
 
-  it("says nothing went on when the tool says fine but the old version is still live", () => {
+  it("does not claim success when the tool says fine but the old version still answers", () => {
     const r = update({ answers: [OLD], input: go });
-    expect(r.out).toContain("The update did not go on");
+    expect(r.out).toContain("The update is not showing");
     expect(r.out).toContain("LIVE NOW: the OLD version");
     expect(r.code).toBe(1);
   });
