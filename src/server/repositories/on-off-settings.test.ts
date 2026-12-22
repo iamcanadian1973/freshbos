@@ -3,6 +3,8 @@
  * emails a client or takes their money (HQ 6640).
  */
 import { afterEach, describe, expect, it } from "vite-plus/test";
+import { readNotificationSettings } from "../notifications/notification-emails";
+import { autoApplyCreditsEnabled } from "../recurring/recurring";
 import { readSettings, writeSettingsSection } from "../settings-store";
 import { createTestApp } from "../test-utils";
 import { createTypedResource, updateTypedResource } from "./resources";
@@ -15,7 +17,7 @@ afterEach(() => {
 });
 
 type Rec = Record<string, any>;
-const OFF = ["false", false, 0, undefined];
+const OFF = ["false", false, 0, "0", undefined];
 const ON = [true, "true"];
 
 function setup() {
@@ -75,15 +77,57 @@ describe('the text "false" never turns emailing or charging on (HQ 6640)', () =>
     for (const value of ON) expect([value, notify(value)]).toEqual([value, true]);
   });
 
-  it("online payments on a recurring invoice stay off", () => {
-    const { make } = setup();
-    const made = make("recurringProfiles", {
-      clientSourceId: "c-acme",
-      nextDate: "2999-01-01",
-      lines: [{ name: "Hosting", qty: 1, unitCost: 100 }],
-      onlinePaymentsEnabled: "false",
-    });
-    expect(made.rawJson.onlinePaymentsEnabled).toBe(false);
+  // These three are on unless turned off, so a missing value (or null) leaves them on.
+  it("client and team notification emails stay off once turned off", () => {
+    const { t } = setup();
+    const keys = [
+      "clientPaymentReceipt",
+      "clientPaymentFailed",
+      "clientRefund",
+      "enabled",
+    ] as const;
+    const save = (value: unknown) => {
+      writeSettingsSection(t.db, "notifications", Object.fromEntries(keys.map((k) => [k, value])));
+      const shown = readSettings(t.db).notifications as Rec;
+      const used = readNotificationSettings(t.db);
+      return keys.flatMap((k) => [shown[k] ?? true, used[k]]);
+    };
+    for (const value of ["false", false, 0, "0", "no"])
+      expect([value, new Set(save(value))]).toEqual([value, new Set([false])]);
+    for (const value of [true, "true", null])
+      expect([value, new Set(save(value))]).toEqual([value, new Set([true])]);
+  });
+
+  it("online payments turned off on a recurring invoice stay off", () => {
+    const { make, change } = setup();
+    const template = (body: Rec) =>
+      make("recurringProfiles", {
+        clientSourceId: "c-acme",
+        nextDate: "2999-01-01",
+        lines: [{ name: "Hosting", qty: 1, unitCost: 100 }],
+        ...body,
+      });
+    const off = template({ onlinePaymentsEnabled: false });
+    for (const value of ["false", false, 0, "0", "no", null, undefined]) {
+      const saved = change("recurringProfiles", off.sourceId, { onlinePaymentsEnabled: value });
+      expect([value, saved.rawJson.onlinePaymentsEnabled]).toEqual([value, false]);
+    }
+    for (const value of ON) {
+      const made = template({ onlinePaymentsEnabled: value });
+      expect([value, made.rawJson.onlinePaymentsEnabled]).toEqual([value, true]);
+    }
+    expect(template({ onlinePaymentsEnabled: null }).rawJson.onlinePaymentsEnabled).not.toBe(false);
+  });
+
+  it("client credit is not applied automatically once turned off", () => {
+    const { t } = setup();
+    const applies = (value: unknown) => {
+      writeSettingsSection(t.db, "recurring-templates", { autoApplyCredits: value });
+      return autoApplyCreditsEnabled(t.db);
+    };
+    for (const value of ["false", false, 0, "0"])
+      expect([value, applies(value)]).toEqual([value, false]);
+    for (const value of [...ON, null]) expect([value, applies(value)]).toEqual([value, true]);
   });
 
   it("unbilled time and expenses are not added to a recurring invoice", () => {
@@ -115,7 +159,8 @@ describe('the text "false" never turns emailing or charging on (HQ 6640)', () =>
       writeSettingsSection(t.db, "payments", { stripe: value });
       return (readSettings(t.db).payments as Rec).stripe;
     };
-    for (const value of ["false", false, 0]) expect([value, stripe(value)]).toEqual([value, false]);
+    for (const value of ["false", false, 0, "0"])
+      expect([value, stripe(value)]).toEqual([value, false]);
     for (const value of ON) expect([value, stripe(value)]).toEqual([value, true]);
   });
 });

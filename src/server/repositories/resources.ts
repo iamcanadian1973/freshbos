@@ -748,9 +748,8 @@ function templateOptionsRaw(body: Record<string, unknown>): Record<string, unkno
 /** This invoice's own "accept online payments" (FreshBooks: per-invoice online payment options). Raw JSON fields
  *  for it when the body sets it, else {} so an update keeps the saved choice. */
 function onlinePaymentsRaw(body: Record<string, unknown>): Record<string, unknown> {
-  if (!("onlinePaymentsEnabled" in body)) return {};
   const v = body.onlinePaymentsEnabled;
-  return { onlinePaymentsEnabled: v !== false && v !== "false" };
+  return v === undefined || v === null ? {} : { onlinePaymentsEnabled: isOn(v) };
 }
 
 /**

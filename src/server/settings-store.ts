@@ -327,6 +327,17 @@ export function readSettings(db: DatabaseClient): AllSettings {
   if (row.stripeEnabled !== null && row.stripeEnabled !== undefined) {
     merged.payments = { ...merged.payments, stripe: Boolean(row.stripeEnabled) };
   }
+  // These are on unless turned off, and they email a client or use their credit. Saved text such as
+  // "false" reads as off (HQ 6640); null keeps the default.
+  const offAsText = (section: unknown) =>
+    Object.fromEntries(
+      Object.entries(isRecord(section) ? section : {}).map(([k, v]) => [
+        k,
+        v === null ? v : isOn(v),
+      ]),
+    );
+  merged.notifications = offAsText(merged.notifications);
+  merged["recurring-templates"] = offAsText(merged["recurring-templates"]);
   return merged;
 }
 
