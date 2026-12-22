@@ -3,6 +3,7 @@
  * emails a client or takes their money (HQ 6640).
  */
 import { afterEach, describe, expect, it } from "vite-plus/test";
+import { inlineExpenseBody } from "../../client/pages/expense-inline-body";
 import {
   deliverNotificationEmails,
   readNotificationSettings,
@@ -23,7 +24,7 @@ afterEach(() => {
 
 type Rec = Record<string, any>;
 const OFF = ["false", false, 0, "0", undefined];
-const ON = [true, "true"];
+const ON = [true, "true", 1, "1"];
 
 function setup() {
   const t = createTestApp();
@@ -99,7 +100,7 @@ describe('the text "false" never turns emailing or charging on (HQ 6640)', () =>
     };
     for (const value of ["false", false, 0, "0", "no"])
       expect([value, new Set(save(value))]).toEqual([value, new Set([false])]);
-    for (const value of [true, "true", null])
+    for (const value of [...ON, null])
       expect([value, new Set(save(value))]).toEqual([value, new Set([true])]);
   });
 
@@ -242,6 +243,31 @@ describe('the text "false" never turns emailing or charging on (HQ 6640)', () =>
     }
     for (const value of [...ON, null, undefined])
       expect([value, entry({ applyToRetainer: value }).billed]).toEqual([value, true]);
+  });
+
+  it("the quick New Expense box keeps Billable as ticked", async () => {
+    const { t } = setup();
+    await t.request("POST", "/api/setup", { business: TEST_BUSINESS, owner: TEST_OWNER });
+    for (const billable of [true, false]) {
+      const body = inlineExpenseBody({
+        vendor: "Paper Co.",
+        category: null,
+        date: "2026-06-01",
+        clientId: "c-acme",
+        projectId: "",
+        notes: "",
+        amount: billable ? 10 : 20,
+        currency: "USD",
+        billable,
+        tax: null,
+        taxAmount: 0,
+        taxInclusive: true,
+      });
+      const made = await t.request("POST", "/api/resources/expenses", body);
+      expect(made.status, JSON.stringify(made.json)).toBeLessThan(300);
+      const read = await t.request("GET", `/api/resources/expenses/${made.json.data.sourceId}`);
+      expect([billable, read.json.data.billable]).toEqual([billable, billable]);
+    }
   });
 
   it('"false" never makes an expense, service or task billable', () => {

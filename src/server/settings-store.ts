@@ -385,11 +385,11 @@ function ensureSettingsRow(db: DatabaseClient) {
 }
 
 /**
- * An off-unless-asked setting from a request body: only true or "true" turns it on, because
- * Boolean("false") is true.
+ * A yes/no setting from a request body: only true, "true", 1 or "1" is yes, because
+ * Boolean("false") is true. Forms and older clients send 1/0 (see FlagField).
  */
 export function isOn(value: unknown): boolean {
-  return value === true || value === "true";
+  return value === true || value === "true" || value === 1 || value === "1";
 }
 
 /** Writes one settings section. Returns the stored (unredacted) section. */
