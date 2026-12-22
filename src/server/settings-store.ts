@@ -327,6 +327,17 @@ export function readSettings(db: DatabaseClient): AllSettings {
   if (row.stripeEnabled !== null && row.stripeEnabled !== undefined) {
     merged.payments = { ...merged.payments, stripe: Boolean(row.stripeEnabled) };
   }
+  // These are on unless turned off, and they email a client or use their credit. Saved text such as
+  // "false" reads as off (HQ 6640); null keeps the default.
+  const offAsText = (section: unknown) =>
+    Object.fromEntries(
+      Object.entries(isRecord(section) ? section : {}).map(([k, v]) => [
+        k,
+        v === null ? v : isOn(v),
+      ]),
+    );
+  merged.notifications = offAsText(merged.notifications);
+  merged["recurring-templates"] = offAsText(merged["recurring-templates"]);
   return merged;
 }
 
@@ -371,6 +382,14 @@ function ensureSettingsRow(db: DatabaseClient) {
     .values({ businessSourceId: biz?.sourceId ?? null, rawJson: { settings: {} } })
     .run();
   return db.select().from(businessSettings).get()!;
+}
+
+/**
+ * A yes/no setting from a request body: only true, "true", 1 or "1" is yes, because
+ * Boolean("false") is true. Forms and older clients send 1/0 (see FlagField).
+ */
+export function isOn(value: unknown): boolean {
+  return value === true || value === "true" || value === 1 || value === "1";
 }
 
 /** Writes one settings section. Returns the stored (unredacted) section. */
@@ -469,7 +488,7 @@ export function writeSettingsSection(db: DatabaseClient, section: string, body: 
       smtpFrom: strOrNull(s.smtpFrom),
     });
   } else if (section === "payments") {
-    Object.assign(typed, { stripeEnabled: Boolean(s.stripe) });
+    Object.assign(typed, { stripeEnabled: isOn(s.stripe) });
   }
 
   db.update(businessSettings).set(typed).where(eq(businessSettings.id, row.id)).run();

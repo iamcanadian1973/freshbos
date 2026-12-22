@@ -1171,7 +1171,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "create_resource",
-    description: `Create a record for any writable ${APP_NAME} resource type (e.g. items, taxes, expenseCategories, bills, billVendors, creditNotes, otherIncomes).`,
+    description: `Create a record for any writable ${APP_NAME} resource type (e.g. items, taxes, expenseCategories, bills, billVendors, creditNotes, otherIncomes). New recurring invoices (recurringProfiles) make drafts unless sendEmail is true.`,
     readOnly: false,
     inputSchema: {
       type: "object",
