@@ -96,6 +96,9 @@ export default defineConfig((ctx) => ({
     observability: {
       enabled: true,
     },
+    // DFS (HQ 8582): we use one address.
+    workersDev: false,
+    previewUrls: false,
     env: {
       // `cf dev` runs in development mode without needing a .dev.vars. So does the end-to-end tests'
       // build when they point Stripe at their fake one (below): STRIPE_API_BASE_URL is development only.

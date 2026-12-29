@@ -15,6 +15,8 @@ ACCOUNT=c116fb7e055d9e33993ced0ceaeb3697
 HEALTH=https://billing.digitalfusionstudios.com/api/health
 OLD_COMMIT=fdc4684
 OLD_VERSION=0.2.0
+# DFS (HQ 8582): nothing older than this goes live.
+MIN_VERSION=0.8.25
 UNDO_COMMIT=undo684
 BACKUPS=${DFS_BACKUPS:-/Volumes/Agent Work/backups/digital-fusion-studios}
 TRIES=${DFS_LIVE_TRIES:-18}
@@ -155,6 +157,8 @@ build() {
     stop "the build check failed."
   }
   echo "Build check passed."
+  # We use one address (HQ 8582). This script's copy is used, because 0.2.0 has none.
+  (cd "$BUILD" && node "$HERE/check-address.mjs") || stop "the address check failed."
 }
 
 # ask <word>: only that exact word goes on.
@@ -187,6 +191,15 @@ update() {
   NEW_COMMIT=$(printf '%.7s' "$sha")
   NEW_VERSION=$(git -C "$REPO" show "$sha:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0)).version') ||
     stop "could not read the version of that commit."
+  # Numbers, not letters: 0.8.9 is older than 0.8.25, and 0.10.0 is newer.
+  node -e '
+    const [made, min] = process.argv.slice(1).map((v) => v.split(".").map(Number));
+    if (!/^\d+\.\d+\.\d+$/.test(process.argv[1])) process.exit(1);
+    const i = made.findIndex((n, k) => n !== min[k]);
+    process.exit(i < 0 || made[i] > min[i] ? 0 : 1);
+  ' -- "$NEW_VERSION" "$MIN_VERSION" ||
+    stop "that commit is version '$NEW_VERSION'. Only $MIN_VERSION or newer can go live." \
+      "use the line on your newest page, or send Tim this screen."
   read_live
   if [ "$STATE" = new ]; then
     say_live

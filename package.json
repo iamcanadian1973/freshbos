@@ -20,7 +20,7 @@
     "test": "vp test run",
     "smoke": "node scripts/smoke.mjs",
     "e2e": "playwright test -c e2e",
-    "size": "node scripts/check-worker-size.mjs",
+    "size": "node scripts/check-worker-size.mjs && node scripts/dfs-live/check-address.mjs",
     "db:migrate": "vpx src/scripts/migrate.ts",
     "auth:set-password": "vpx src/scripts/set-password.ts",
     "freshbooks:auth-url": "node scripts/freshbooks-auth.mjs --auth-url",
