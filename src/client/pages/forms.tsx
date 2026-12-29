@@ -176,7 +176,9 @@ import type { TemplateSettingsValues } from "./documents/recurring-template";
 import { useEstimateWording } from "../lib/estimate-wording";
 import { generateNowMessage } from "./documents/generate-now";
 import type { GenerateNowResult } from "./documents/generate-now";
-import { foldUncategorized, UNCATEGORIZED_LABEL } from "../../shared/uncategorized";
+import { ExpenseCategoryPicker } from "../components/expense-category-picker";
+import type { RawExpenseCategoryRow } from "../components/expense-category-picker";
+import { UNCATEGORIZED_LABEL } from "../../shared/uncategorized";
 import {
   estimateOfferChanged,
   CONVERTED_ESTIMATE_LOCKED,
@@ -2244,6 +2246,7 @@ function ClientForm({
                 <div style={{ display: "grid", gap: 10 }}>
                   {f.contacts.map((ct, idx) => (
                     <div
+                      className="phone-stack"
                       key={ct.id}
                       style={{
                         display: "grid",
@@ -2896,7 +2899,9 @@ function ExpenseForm({
   const [uploading, setUploading] = useState(false);
   const toast = useToast();
 
-  const categories = useResourceList<GenericRow>("expenseCategories");
+  const categories = useResourceList<RawExpenseCategoryRow>("expenseCategories", undefined, {
+    list: { includeArchived: true },
+  });
   const projects = useResourceList<GenericRow>("projects");
   // A new expense started on a project (its Expenses tab) starts with the project's markup (#578).
   const presetMarkupDone = useRef(allowZero || !initial.projectSourceId);
@@ -2918,20 +2923,6 @@ function ExpenseForm({
     );
   }, [projects.data, initial.projectSourceId]);
 
-  // Category is optional, as in FreshBooks: a blank one is reported under Uncategorized Expenses.
-  // Every category named Uncategorized is that one choice (#430); an expense already in one keeps it.
-  const catOptions: Option[] = useMemo(() => {
-    const folded = foldUncategorized(
-      (categories.data ?? []).map((c) => ({
-        value: c.sourceId,
-        label: c.title ?? String((c.rawJson as Raw)?.category ?? c.sourceId),
-      })),
-      (o) => o.label,
-      (o) => o.value,
-      initial.categorySourceId,
-    );
-    return [{ value: folded.uncategorizedValue, label: UNCATEGORIZED_LABEL }, ...folded.items];
-  }, [categories.data, initial.categorySourceId]);
   // Merchants already used, offered as suggestions (FreshBooks' merchant list): from the most
   // recent expenses, not every expense of large books (#492).
   const expenseRows = useExpenses({ limit: 1000 });
@@ -3053,12 +3044,12 @@ function ExpenseForm({
             </Field>
             <Field label="Category">
               <div style={{ display: "grid", gap: 2 }}>
-                <Select
+                <ExpenseCategoryPicker
+                  categories={categories.data}
                   value={f.categorySourceId}
-                  options={catOptions}
+                  keepHiddenId={initial.categorySourceId}
                   onChange={(v) => set("categorySourceId", v)}
-                  placeholder="Uncategorized Expenses"
-                  searchable
+                  placeholder={UNCATEGORIZED_LABEL}
                 />
                 <NewExpenseCategory
                   categories={categories.data ?? []}

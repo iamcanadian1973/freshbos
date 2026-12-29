@@ -503,7 +503,7 @@ export function AgreementsPage() {
               <DataTable<Template>
                 rows={templates.data ?? []}
                 rowKey={(r) => r.sourceId}
-                onRowClick={(r) => (canCreate ? setEditing(r) : undefined)}
+                onRowClick={canCreate ? (r) => setEditing(r) : undefined}
                 emptyMessage="No templates yet. A template is agreement text you reuse, with merge fields such as {{client.name}}."
                 columns={[
                   { key: "name", header: "Template", render: (r) => r.name },
@@ -958,7 +958,7 @@ function AgreementEditor({ existing }: { existing: AgreementDetail | null }) {
   );
 
   return (
-    <div style={{ display: "contents" }} {...unsaved.captureProps}>
+    <div className="page-measure" style={{ display: "contents" }} {...unsaved.captureProps}>
       <UnsavedChangesGuard
         isDirty={unsaved.isDirty}
         message="Leave this page? Your changes to this agreement haven't been saved."
@@ -1429,7 +1429,7 @@ export function AgreementDetailPage() {
       />
 
       <div
-        className="form-two-col"
+        className="form-two-col page-measure"
         style={{
           gap: 16,
         }}

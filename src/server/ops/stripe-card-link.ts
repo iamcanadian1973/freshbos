@@ -11,7 +11,9 @@
  *   dry run; nothing is saved), each with the card it would link and the client it matched: by a
  *   client id in the customer's metadata first (the FreshBooks client id that imported clients keep
  *   as their id, or Freshbos's own `freshbos_client_source_id`), else by exact email. A customer
- *   whose email belongs to several clients is "ambiguous": the owner picks one. The browser asks
+ *   whose email belongs to several clients is "ambiguous": the owner picks one. A customer that
+ *   another business sharing the Stripe account made (its `freshbos_business` names that business)
+ *   is left out, and Freshbos's own client id is trusted only on customers this business made. The browser asks
  *   for page after page (`nextCursor`), so a large account never runs past a Worker's subrequest
  *   limit in one call: PAGE_SIZE customers, plus one payment-method list per customer that has no
  *   default card.
@@ -30,21 +32,32 @@ import { cardLabel, getSavedCard, storeSavedCard } from "../payments/saved-cards
 import { inTransaction } from "../repositories/resources";
 import { clientDisplayName } from "../repositories/record-labels";
 import {
+  businessTagOfStripeObject,
+  customerPaidAnotherBusiness,
+  getStripeCustomer,
   getStripeCustomerPaymentMethod,
   listStripeCustomerPaymentMethods,
   listStripeCustomersPage,
   savedMethodFromPaymentMethod,
+  stripeObjectOfOtherBusiness,
 } from "../stripe";
 import type { SavedCardDetails, StripeConfig } from "../stripe";
 import { sessionOf } from "./domain-shared";
-import { getStripeConfig } from "./public-shared";
+import { businessTagOf, getStripeConfig } from "./public-shared";
+import { assertVisible, canSeeClient, filterVisible } from "./record-scope";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 
-/** Customers per preview call: with one payment-method list each, well under 50 subrequests. */
-export const PAGE_SIZE = 25;
-/** Links per apply call (one Stripe read each). */
-export const APPLY_MAX = 25;
+/**
+ * Customers per preview call: with one payment-method list and one payments list each, under 50
+ * subrequests.
+ */
+export const PAGE_SIZE = 15;
+/**
+ * Links per apply call (up to three Stripe reads each: the customer, its payments when it has no
+ * business tag, then its method): under 50 subrequests.
+ */
+export const APPLY_MAX = 15;
 
 type ClientRow = typeof clients.$inferSelect;
 
@@ -96,9 +109,16 @@ export type LinkRow = {
 };
 
 function requireOwnerOrAdmin(ctx: OpContext) {
-  const role = sessionOf(ctx).member.role;
-  if (role !== "owner" && role !== "admin")
+  const { member } = sessionOf(ctx);
+  if (member.role === "owner") return;
+  if (member.role !== "admin")
     throw new OpError(403, "Only owners and admins can link saved cards");
+  if (!member.permissions.modules.settings)
+    throw new OpError(403, "Role 'admin' does not have access to Business Settings");
+  if (!member.permissions.modules.clients)
+    throw new OpError(403, "Role 'admin' does not have access to Clients");
+  if (!member.permissions.modules.payments)
+    throw new OpError(403, "Role 'admin' does not have access to Payments");
 }
 
 function requireStripe(ctx: OpContext): StripeConfig {
@@ -164,6 +184,27 @@ function isClientIdKey(key: string): boolean {
   return /(client|customer|user)(source)?id$/.test(k);
 }
 
+/** Freshbos's own client id key (`freshbos_client_source_id`), which names a client of the business that wrote it. */
+function isFreshbosClientIdKey(key: string): boolean {
+  return key.toLowerCase().replaceAll(/[^a-z0-9]/g, "") === "freshbosclientsourceid";
+}
+
+/**
+ * The metadata client ids of a customer this business may match on. Freshbos's own client id is
+ * another business's when another business made the customer, and unknown when it carries no tag
+ * (a customer copied from elsewhere), so it counts only on customers tagged with this business.
+ */
+function clientIdsOf(customer: Record<string, any>, business: string): string[] {
+  const ownTag = businessTagOfStripeObject(customer) === business;
+  const ids: string[] = [];
+  for (const [k, v] of Object.entries((customer.metadata ?? {}) as Record<string, unknown>)) {
+    if (!isClientIdKey(k) || typeof v !== "string" || !v.trim()) continue;
+    if (isFreshbosClientIdKey(k) && !ownTag) continue;
+    ids.push(v.trim());
+  }
+  return ids;
+}
+
 function linkClient(c: ClientRow): LinkClient {
   return {
     sourceId: c.sourceId,
@@ -176,11 +217,11 @@ const notDeleted = sql`coalesce(${clients.visibilityState}, 0) <> 1`;
 
 /** The clients a page of customers could match, by metadata id and by email. */
 function loadCandidates(ctx: OpContext, customers: Record<string, any>[]) {
+  const business = businessTagOf(ctx);
   const ids = new Set<string>();
   const emails = new Set<string>();
   for (const c of customers) {
-    for (const [k, v] of Object.entries((c.metadata ?? {}) as Record<string, unknown>))
-      if (isClientIdKey(k) && typeof v === "string" && v.trim()) ids.add(v.trim());
+    for (const id of clientIdsOf(c, business)) ids.add(id);
     const email = typeof c.email === "string" ? c.email.trim().toLowerCase() : "";
     if (email) emails.add(email);
   }
@@ -235,12 +276,12 @@ function loadCandidates(ctx: OpContext, customers: Record<string, any>[]) {
 function matchCustomer(
   customer: Record<string, any>,
   cands: ReturnType<typeof loadCandidates>,
+  business: string,
 ): { by: "metadata" | "email" | null; clients: ClientRow[] } {
   const email = typeof customer.email === "string" ? customer.email.trim().toLowerCase() : "";
   const found = email ? cands.byEmail.get(email) : undefined;
-  for (const [k, v] of Object.entries((customer.metadata ?? {}) as Record<string, unknown>)) {
-    if (!isClientIdKey(k) || typeof v !== "string") continue;
-    const row = cands.byId.get(v.trim());
+  for (const id of clientIdsOf(customer, business)) {
+    const row = cands.byId.get(id);
     if (!row) continue;
     // The id names one client and the email others only: the id may be some other system's, so the
     // owner chooses.
@@ -252,15 +293,15 @@ function matchCustomer(
   return { by: null, clients: [] };
 }
 
-/** The (not deleted) client a Stripe payment method is saved on, or null. */
-function savedOnClient(ctx: OpContext, paymentMethodId: string): LinkClient | null {
+/** The (not deleted) client row a Stripe payment method is saved on, or null. */
+function savedOnClientRow(ctx: OpContext, paymentMethodId: string): ClientRow | null {
   const row = ctx.db
     .select()
     .from(clientPaymentMethods)
     .innerJoin(clients, eq(clients.sourceId, clientPaymentMethods.clientSourceId))
     .where(and(eq(clientPaymentMethods.paymentMethodId, paymentMethodId), notDeleted))
     .get();
-  return row ? linkClient(row.clients) : null;
+  return row ? row.clients : null;
 }
 
 export const PreviewInput = z.object({
@@ -282,11 +323,27 @@ export const preview = defineOp({
     } catch (err) {
       throw stripeFailure(err);
     }
-    const customers = page.data.filter((c) => typeof c.id === "string" && !c.deleted);
+    const business = businessTagOf(ctx);
+    // Another business sharing the Stripe account made these customers: theirs, never listed here.
+    const customers = page.data.filter(
+      (c) => typeof c.id === "string" && !c.deleted && !stripeObjectOfOtherBusiness(c, business),
+    );
     const cands = loadCandidates(ctx, customers);
     const rows: LinkRow[] = [];
     for (const customer of customers) {
       const customerId = String(customer.id);
+      const match = matchCustomer(customer, cands, business);
+      // No business named on it: its payments say whose it is (another business's Checkout made it).
+      if (businessTagOfStripeObject(customer) === null) {
+        try {
+          if (await customerPaidAnotherBusiness(stripe, customerId, business)) continue;
+        } catch (err) {
+          throw stripeFailure(err);
+        }
+      }
+      const visibleClients = filterVisible(ctx, "clients", match.clients);
+      // Omit Stripe customers matched exclusively to clients outside the caller's Client Access.
+      if (match.clients.length > 0 && visibleClients.length === 0) continue;
       let method = defaultMethodOf(customer);
       let otherMethods = 0;
       // No default card: list the customer's payment methods (the copy may not keep the default).
@@ -302,13 +359,22 @@ export const preview = defineOp({
         method = pickMethod(listed);
         otherMethods = Math.max(0, listed.length - 1);
       }
-      const match = matchCustomer(customer, cands);
-      const candidates = match.clients.map(linkClient);
       const linkMethod = method ? toLinkMethod(method) : null;
+      // Already some client's saved method, matched or not (a bank account saved by hand, #702).
+      const savedOnRow = linkMethod ? savedOnClientRow(ctx, linkMethod.paymentMethodId) : null;
+      // Omit rows whose saved method belongs to a client outside the caller's Client Access.
+      if (savedOnRow && filterVisible(ctx, "clients", [savedOnRow]).length === 0) continue;
+      const savedOn = savedOnRow ? linkClient(savedOnRow) : null;
+      const candidates = visibleClients.map(linkClient);
+      const matchedBy =
+        candidates.length === 0
+          ? null
+          : match.by === "metadata" &&
+              visibleClients.some((c) => c.sourceId === match.clients[0]?.sourceId)
+            ? "metadata"
+            : "email";
       let status: LinkRow["status"];
       let currentMethod: string | null = null;
-      // Already some client's saved method, matched or not (a bank account saved by hand, #702).
-      const savedOn = linkMethod ? savedOnClient(ctx, linkMethod.paymentMethodId) : null;
       if (!linkMethod) status = "no_method";
       else if (savedOn)
         status = candidates.some((c) => c.sourceId === savedOn.sourceId)
@@ -329,7 +395,7 @@ export const preview = defineOp({
         currency: typeof customer.currency === "string" ? customer.currency.toUpperCase() : null,
         method: linkMethod,
         otherMethods,
-        matchedBy: match.by,
+        matchedBy,
         candidates,
         status,
         currentMethod,
@@ -374,7 +440,17 @@ export const apply = defineOp({
   run: async (ctx, { links }) => {
     requireOwnerOrAdmin(ctx);
     const stripe = requireStripe(ctx);
+    const business = businessTagOf(ctx);
     const actor = sessionOf(ctx).userSourceId;
+    for (const link of links) {
+      const client = ctx.db
+        .select()
+        .from(clients)
+        .where(eq(clients.sourceId, link.clientSourceId))
+        .get();
+      if (client) assertVisible(ctx, "clients", client);
+      else if (!canSeeClient(ctx, link.clientSourceId)) throw new OpError(404, "Client not found");
+    }
     const results: ApplyResult[] = [];
     const seenClients = new Set<string>();
     for (const link of links) {
@@ -400,7 +476,21 @@ export const apply = defineOp({
       }
       let pm: Record<string, any> | null;
       try {
+        // A customer, or card, that another business sharing the Stripe account made is theirs:
+        // never saved here, where Charge Card could charge it and removing it would detach it.
+        const customer = await getStripeCustomer(stripe, link.customerId);
+        if (
+          !customer ||
+          stripeObjectOfOtherBusiness(customer, business) ||
+          // Untagged: its payments say whose it is (another business's Checkout made it).
+          (businessTagOfStripeObject(customer) === null &&
+            (await customerPaidAnotherBusiness(stripe, link.customerId, business)))
+        ) {
+          skip("Stripe has no customer with that id for this business");
+          continue;
+        }
         pm = await getStripeCustomerPaymentMethod(stripe, link.customerId, link.paymentMethodId);
+        if (pm && stripeObjectOfOtherBusiness(pm, business)) pm = null;
       } catch (err) {
         skip(err instanceof Error ? err.message : "Stripe couldn't be reached");
         continue;
@@ -437,16 +527,18 @@ export const apply = defineOp({
       seenClients.add(link.clientSourceId);
       if (outcome === "has_card") skip("The client already has a saved card");
       else if (typeof outcome === "object") {
-        // Says which client, so the owner can find it (#702).
+        // Says which client, so the owner can find it (#702) — only when the caller may see it.
         const owner = ctx.db
           .select()
           .from(clients)
           .where(eq(clients.sourceId, outcome.elsewhere))
           .get();
+        const visibleOwner =
+          owner && filterVisible(ctx, "clients", [owner]).length > 0 ? owner : null;
         const what = (method.methodType ?? "card") === "card" ? "card" : "payment method";
         skip(
-          owner
-            ? `That ${what} is already saved for ${clientDisplayName(owner) ?? owner.sourceId}`
+          visibleOwner
+            ? `That ${what} is already saved for ${clientDisplayName(visibleOwner) ?? visibleOwner.sourceId}`
             : `That ${what} is already saved for another client`,
         );
       } else

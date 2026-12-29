@@ -331,13 +331,21 @@ describe("FreshBooks import end to end", () => {
         .prepare("SELECT invoice_source_id FROM time_entries WHERE source_id IN ('7001', '7002')")
         .all(),
     ).toEqual([{ invoice_source_id: "73012" }, { invoice_source_id: "73012" }]);
-    // The starter categories a fresh install seeds are folded into FreshBooks' own: no doubles.
-    const names = (
-      app.sqlite.prepare("SELECT category FROM expense_categories").all() as Array<{
+    // The starter categories a fresh install seeds are folded into FreshBooks' own: no doubles
+    // within the same parent/COGS group (Other Expenses exists once under Operating and once under COGS).
+    const keys = (
+      app.sqlite
+        .prepare("SELECT category, parent_source_id, is_cogs FROM expense_categories")
+        .all() as Array<{
         category: string;
+        parent_source_id: string | null;
+        is_cogs: number | null;
       }>
-    ).map((r) => r.category.toLowerCase().replace("&", "and"));
-    expect(names.length).toBe(new Set(names).size);
+    ).map(
+      (r) =>
+        `${r.parent_source_id ?? (r.is_cogs ? "cogs" : "op")}:${r.category.toLowerCase().replace("&", "and")}`,
+    );
+    expect(keys.length).toBe(new Set(keys).size);
     expect(
       app.sqlite
         .prepare(
@@ -691,6 +699,50 @@ describe("FreshBooks import end to end", () => {
     expect(again.progress.resources.find((r) => r.id === "payments")?.deleted).toBeUndefined();
   });
 
+  it("lists the clients whose FreshBooks retainer still has to be set up, until each is done or dismissed (#435)", async () => {
+    const { app, fb, run } = await setup();
+    const names = async () => {
+      const res = await app.request("GET", "/api/retainers/setup");
+      expect(res.status).toBe(200);
+      return (res.json.data as Array<{ name: string }>).map((c) => c.name);
+    };
+    expect(await names()).toEqual([]);
+    expect((await run()).status).toBe("completed");
+    expect(await names()).toEqual(["Globex Corp", "Umbrella Ltd"]);
+
+    // Set up from the client's page: off the list.
+    const created = await app.request("POST", "/api/resources/retainers", {
+      clientSourceId: "6101",
+      title: "Monthly Retainer",
+      amount: "500.00",
+      startDate: "2099-01-01",
+    });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    expect(await names()).toEqual(["Umbrella Ltd"]);
+
+    // "No longer needed" survives a re-import, also one that overwrites the clients.
+    const dismissed = await app.request("POST", "/api/retainers/setup/dismiss", {
+      clientSourceIds: ["6103"],
+    });
+    expect(dismissed.json).toEqual({ ok: true, data: [] });
+    expect((await run("merge")).status).toBe("completed");
+    expect(await names()).toEqual([]);
+    expect((await run("refresh")).status).toBe("completed");
+    expect(await names()).toEqual([]);
+
+    // A client that got a retainer in FreshBooks since: listed, and the rest of the client is kept.
+    const initech = (fb.state.data.clients as Array<Record<string, unknown>>).find(
+      (c) => c.id === 6102,
+    )!;
+    Object.assign(initech, { has_retainer: true, retainer_id: 8802, organization: "Renamed LLC" });
+    expect((await run("merge")).status).toBe("completed");
+    expect(await names()).toEqual(["Initech LLC"]);
+    // And off again once it has none there.
+    Object.assign(initech, { has_retainer: false, retainer_id: null });
+    await run("merge");
+    expect(await names()).toEqual([]);
+  });
+
   it("imports manual journal entries onto matching accounts, and team members without access", async () => {
     const { app, run, count } = await setup({ perPage: 50 });
     expect((await run()).status).toBe("completed");
@@ -801,10 +853,16 @@ describe("FreshBooks import end to end", () => {
       expect(res.status, JSON.stringify(res.json)).toBeLessThan(300);
       return res.json.data;
     };
-    // Before the import: a bank line was filed under the category bank imports make.
-    const bankCategory = await api("POST", "resources/expenseCategories", {
-      category: "Uncategorized Expenses",
-    });
+    // Before the import: a bank line was filed under the local Uncategorized Expenses category.
+    const existingCats = (await api("GET", "resources/expenseCategories")) as Array<{
+      sourceId: string;
+      category: string;
+    }>;
+    const bankCategory =
+      existingCats.find((c) => c.category === "Uncategorized Expenses") ??
+      (await api("POST", "resources/expenseCategories", {
+        category: "Uncategorized Expenses",
+      }));
     const local = await api("POST", "resources/expenses", {
       vendor: "Example Shop",
       currencyCode: "USD",

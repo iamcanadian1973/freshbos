@@ -142,7 +142,6 @@ describe("overwriting imported records when a template has issued in Freshbos", 
 
 it("overwriting while the scheduler is emailing keeps the template it is on, and bills the next from the new copy", async () => {
   const s = await runningTemplate(6);
-  // The business's date, as the scheduler sees it: after 5pm Mountain, UTC is already tomorrow.
   const today = businessToday(loadReportBusinessInfo(t.db));
   // The template after it in the list: due too, and never issued here.
   const waiting = "41003";

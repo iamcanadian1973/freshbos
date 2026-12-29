@@ -20,6 +20,8 @@ import { apiGet, apiSend, invalidateFinancialViews, useResourceList } from "../l
 import type { GenericRow } from "../lib/api";
 import { useClientNames } from "../lib/client-picker";
 import { ClientPicker } from "../components/client-picker";
+import { ExpenseCategoryPicker } from "../components/expense-category-picker";
+import type { RawExpenseCategoryRow } from "../components/expense-category-picker";
 import { useToday } from "../lib/business";
 import { formatDate, money } from "../lib/format";
 import { CUSTOM_RATE_ID, periodFor } from "../../shared/mileage";
@@ -282,7 +284,9 @@ function TripModal({
   const today = useToday();
   const baseCurrency = useBaseCurrency();
   const projects = useResourceList<GenericRow>("projects");
-  const categories = useResourceList<GenericRow>("expenseCategories");
+  const categories = useResourceList<RawExpenseCategoryRow>("expenseCategories", undefined, {
+    list: { includeArchived: true },
+  });
   const locked = trip ? tripInvoiced(trip) : false;
   const [f, setF] = useState<TripForm>(() => ({
     date: trip?.date ?? today,
@@ -395,7 +399,10 @@ function TripModal({
             This trip's expense is on an invoice, so the trip can't change.
           </div>
         ) : null}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+        <div
+          className="phone-stack"
+          style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}
+        >
           <div className="field">
             <label htmlFor="trip-date">Date</label>
             <DatePicker id="trip-date" value={f.date} onChange={(v) => set("date", v)} />
@@ -522,19 +529,19 @@ function TripModal({
           </div>
           <div className="field">
             <label htmlFor="trip-category">Expense category</label>
-            <select
+            <ExpenseCategoryPicker
               id="trip-category"
-              className="select"
+              categories={categories.data}
               value={f.categorySourceId}
-              onChange={(e) => set("categorySourceId", e.target.value)}
-            >
-              <option value="">{trip?.category_name ? trip.category_name : "Automatic"}</option>
-              {(categories.data ?? []).map((c) => (
-                <option key={c.sourceId} value={c.sourceId}>
-                  {String(c.title ?? c.sourceId)}
-                </option>
-              ))}
-            </select>
+              keepHiddenId={trip?.category_source_id}
+              onChange={(v) => set("categorySourceId", v)}
+              leadingOption={{
+                value: "",
+                label: trip?.category_name ? trip.category_name : "Automatic",
+              }}
+              placeholder={trip?.category_name ? trip.category_name : "Automatic"}
+              uncategorizedMode="none"
+            />
           </div>
           <div className="field">
             <label htmlFor="trip-client">Client</label>

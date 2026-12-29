@@ -166,7 +166,7 @@ import {
   overpaymentInvoiceSourceId,
 } from "../../shared/credits";
 import { billLineCategory } from "../../shared/bill-category";
-import { isEntryStart, validateResourceBody } from "./validation";
+import { isEntryStart, MAX_TOTAL_OCCURRENCES, validateResourceBody } from "./validation";
 import {
   billPaymentMismatch,
   billPaymentProblem,
@@ -206,6 +206,7 @@ import {
 import { emptyUnbilledTime, monthlyProfitLoss, summarizeUnbilledTime } from "./reports";
 import { expenseCost, loadRecoverableExpenseTaxMinor } from "./income";
 import { bankTransactionListRow } from "../services/reconciliation-service";
+import type { TransactionMatch } from "../services/reconciliation-service";
 import {
   canonicalUncategorized,
   isUncategorizedName,
@@ -333,9 +334,19 @@ export type ListResourcesOptions = {
   limit?: number | null;
   /** Rows to skip before the page starts. */
   offset?: number | null;
+  /** Bank transactions: the match as the reader may see it (Client Access hides other clients'). */
+  visibleMatch?: (match: TransactionMatch | null) => TransactionMatch | null;
 };
 
 type Body = Record<string, unknown>;
+
+/** Disambiguates lookups for resources whose sourceId is scoped to a parent (e.g. clientContacts). */
+export type ResourceLookupOptions = {
+  /** Explicit client filter (e.g. from query string or an already-resolved row). */
+  clientSourceId?: string | null;
+  /** Fallback client from a write body, used only when sourceId is ambiguous across clients. */
+  bodyClientSourceId?: string | null;
+};
 
 /** The signed-in user performing a write, for audit trails. */
 export type ResourceActor = { userSourceId: string; name: string };
@@ -348,6 +359,18 @@ export type ResourceWriteOptions = {
    * invoice right before it is emailed and marked sent.
    */
   allowDraftInvoice?: boolean;
+  /** Optional Client Access filter for actions that scan across clients (e.g. generate_invoice). */
+  canSeeClient?: ((clientSourceId: string | null) => boolean) | null;
+  /**
+   * Whether the caller (owner/admin, or internal seed/import) may authorize client or contact
+   * emails as client-portal account holders. Defaults to true for internal callers.
+   */
+  portalHolderAuthorized?: boolean;
+  /**
+   * Whether the caller (owner only) may explicitly lift an existing `portalRestricted` flag when
+   * `portalRestricted: false` is passed in the update body.
+   */
+  canLiftPortalRestriction?: boolean;
 };
 
 /** Error carrying an HTTP status for the route error handler (e.g. 409 for a refused delete). */
@@ -424,9 +447,33 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** How far back a recurring schedule may start: each missed period is caught up when it is saved. */
+export const MAX_SCHEDULE_LOOKBACK_YEARS = 10;
+
+/** Refuses a schedule whose next run is more than MAX_SCHEDULE_LOOKBACK_YEARS before today. */
+export function assertRecentScheduleStart(date: string | null | undefined, today: string): void {
+  if (!date) return;
+  const year = Number(today.slice(0, 4)) - MAX_SCHEDULE_LOOKBACK_YEARS;
+  const earliest = `${String(year).padStart(4, "0")}${today.slice(4, 10)}`;
+  if (date.slice(0, 10) < earliest)
+    throw httpError(
+      400,
+      `The next date can't be more than ${MAX_SCHEDULE_LOOKBACK_YEARS} years in the past`,
+    );
+}
+
 /** Keys that hold credentials. Matched case-insensitively against the end of the key (after dropping `_`/`-`). */
 const CREDENTIAL_KEY_RE =
-  /(pass|password|passwordhash|hash|salt|secret|apikey|token|accesstoken|accessurl|privatekey|credentials?)$/i;
+  /(pass|password|passwordhash|hash|salt|secret|apikey|token|accesstoken|accessurl|privatekey|credentials?|jwt)$/i;
+
+/** Omits the remote attachment token once the file has been stored locally. */
+function formatExpenseAttachment<T extends { jwt?: string | null; fileSourceId?: string | null }>(
+  row: T,
+): Omit<T, "jwt"> & { jwt?: string | null } {
+  if (!row.fileSourceId) return row;
+  const { jwt: _jwt, ...rest } = row;
+  return rest;
+}
 
 /**
  * Drops credential-like keys (tokens, access URLs, secrets, password hashes) from a JSON value.
@@ -1105,11 +1152,17 @@ export function recordSystemOtherIncome(
     amountMinor: number;
     currency: string;
     note: string;
+    /**
+     * The client of the invoice it came from: the record names them and their invoice, so Client
+     * Access must see it as theirs.
+     */
+    clientSourceId?: string | null;
     /** Kept on the record's raw JSON: what it was booked for (a Card Rounding's payment). */
     extra?: Record<string, unknown>;
   },
 ): Record<string, unknown> {
   const currency = input.currency.toUpperCase();
+  const clientSourceId = input.clientSourceId?.trim() || null;
   const sourceId = nextNumericSourceId(db, otherIncomes);
   const amountVal = formatCurrencyMinor(Math.max(0, Math.trunc(input.amountMinor)), currency);
   const nowFb = fbTimestamp();
@@ -1123,7 +1176,7 @@ export function recordSystemOtherIncome(
     amount: { amount: amountVal, code: currency },
     note: input.note,
     taxes: [],
-    clientid: null,
+    clientid: clientSourceId === null ? null : Number(clientSourceId) || clientSourceId,
     vis_state: 0,
     updated: nowFb,
     ...input.extra,
@@ -1131,7 +1184,7 @@ export function recordSystemOtherIncome(
   db.insert(otherIncomes)
     .values({
       sourceId,
-      clientSourceId: null,
+      clientSourceId,
       categoryName: input.categoryName,
       paymentType: input.paymentType,
       sourceName: input.sourceName,
@@ -1306,7 +1359,11 @@ function fbTimestamp(date = new Date()): string {
  * its lines, as `lines` are (#834). Before, they were ignored and an active 0.00 template saved.
  */
 function linesJsonAlias(resource: ResourceName, body: Body): Body {
-  if (resource !== "recurringProfiles" || body.lines !== undefined) return body;
+  if (
+    (resource !== "recurringProfiles" && resource !== "invoiceProfiles") ||
+    body.lines !== undefined
+  )
+    return body;
   const sent = body.linesJson ?? body.lines_json;
   if (sent === undefined || sent === null) return body;
   let lines: unknown = sent;
@@ -1421,13 +1478,26 @@ export function normalizeVisibilityFields(rawBody: Body): {
   return { body: next, visibilityState: found };
 }
 
-function unwrapBody(body: Body): Body {
-  for (const key of WRAPPER_KEYS) {
-    if (isRecord(body[key])) {
-      return { ...body, ...(body[key] as Body) };
-    }
+/** Legitimate inner object fields on a resource that share a name with WRAPPER_KEYS. */
+const INNER_OBJECT_FIELDS: Partial<Record<string, ReadonlySet<string>>> = {
+  bills: new Set(["tax"]),
+};
+
+/**
+ * A body sent as `{ invoice: {...} }`, flat. The access checks and the write both use this, and no
+ * wrapper is left in the result, so a second call changes nothing: what was checked is what's saved.
+ */
+export function unwrapBody(body: Body, resource?: string): Body {
+  const keep = resource ? INNER_OBJECT_FIELDS[resource] : undefined;
+  const keys = keep ? WRAPPER_KEYS.filter((k) => !keep.has(k)) : WRAPPER_KEYS;
+  const wrapper = keys.find((key) => isRecord(body[key]));
+  if (!wrapper) return body;
+  const flat: Body = { ...body, ...(body[wrapper] as Body) };
+  const innerKeep = keep ?? (wrapper === "bill" ? INNER_OBJECT_FIELDS.bills : undefined);
+  for (const key of keys) {
+    if (!innerKeep?.has(key) && isRecord(flat[key])) delete flat[key];
   }
-  return body;
+  return flat;
 }
 
 function matchesVisibility(
@@ -2870,7 +2940,12 @@ function listResourcesUnpaged(
     }
 
     case "expenseAttachments": {
-      const rows = db.select().from(expenseAttachments).orderBy(desc(expenseAttachments.id)).all();
+      const rows = db
+        .select()
+        .from(expenseAttachments)
+        .orderBy(desc(expenseAttachments.id))
+        .all()
+        .map(formatExpenseAttachment);
       return applyCommonFilters(rows, query, { ...opts, visibilityState: "all" });
     }
 
@@ -3360,7 +3435,7 @@ function listResourcesUnpaged(
         .orderBy(desc(bankTransactions.date), desc(bankTransactions.id))
         .all();
       return applyCommonFilters(
-        rows.map((r) => bankTransactionListRow(db, r)),
+        rows.map((r) => bankTransactionListRow(db, r, opts?.visibleMatch)),
         query,
         { ...opts, visibilityState: "all" },
       );
@@ -3529,7 +3604,54 @@ function projectNames(db: DatabaseClient) {
   });
 }
 
-export function getResource(db: DatabaseClient, resource: ResourceName, sourceId: string) {
+/**
+ * Resolves a single `client_contacts` row. Because every client's primary contact shares
+ * `source_id = "primary"` (and imported contacts may share ids across clients), an ambiguous
+ * `sourceId` requires an explicit `clientSourceId` so reads and writes always target one row.
+ */
+function findClientContact(db: DatabaseClient, sourceId: string, lookup?: ResourceLookupOptions) {
+  const explicitClient = lookup?.clientSourceId?.trim() || null;
+  const fallbackClient = lookup?.bodyClientSourceId?.trim() || null;
+  if (sourceId === "primary") {
+    const clientId = explicitClient ?? fallbackClient;
+    if (!clientId) return undefined;
+    return db
+      .select()
+      .from(clientContacts)
+      .where(
+        and(eq(clientContacts.clientSourceId, clientId), eq(clientContacts.sourceId, sourceId)),
+      )
+      .get();
+  }
+  const rows = db
+    .select()
+    .from(clientContacts)
+    .where(eq(clientContacts.sourceId, sourceId))
+    .limit(2)
+    .all();
+  if (rows.length > 1) {
+    const clientId = explicitClient ?? fallbackClient;
+    if (!clientId) return undefined;
+    return db
+      .select()
+      .from(clientContacts)
+      .where(
+        and(eq(clientContacts.clientSourceId, clientId), eq(clientContacts.sourceId, sourceId)),
+      )
+      .get();
+  }
+  const row = rows[0];
+  if (!row) return undefined;
+  if (explicitClient && row.clientSourceId !== explicitClient) return undefined;
+  return row;
+}
+
+export function getResource(
+  db: DatabaseClient,
+  resource: ResourceName,
+  sourceId: string,
+  lookup?: ResourceLookupOptions,
+) {
   const baseCurrency = loadReportBusinessInfo(db).baseCurrency;
   switch (resource) {
     case "clients": {
@@ -3543,7 +3665,7 @@ export function getResource(db: DatabaseClient, resource: ResourceName, sourceId
       return { ...client, contacts };
     }
     case "clientContacts":
-      return db.select().from(clientContacts).where(eq(clientContacts.sourceId, sourceId)).get();
+      return findClientContact(db, sourceId, lookup);
     case "sentEmails":
       return db.select().from(sentEmails).where(eq(sentEmails.sourceId, sourceId)).get();
     case "invoices": {
@@ -3622,7 +3744,8 @@ export function getResource(db: DatabaseClient, resource: ResourceName, sourceId
         .select()
         .from(expenseAttachments)
         .where(eq(expenseAttachments.expenseSourceId, sourceId))
-        .all();
+        .all()
+        .map(formatExpenseAttachment);
       // The stored amount is the total paid; the subtotal is what is left after the expense's taxes.
       const expCurrency = exp.currencyCode || loadReportBusinessInfo(db).baseCurrency;
       const taxMinor = taxesRows.reduce((s, t) => s + minorOf(t.taxAmount, expCurrency), 0);
@@ -3645,12 +3768,14 @@ export function getResource(db: DatabaseClient, resource: ResourceName, sourceId
         .from(expenseCategories)
         .where(eq(expenseCategories.sourceId, sourceId))
         .get();
-    case "expenseAttachments":
-      return db
+    case "expenseAttachments": {
+      const row = db
         .select()
         .from(expenseAttachments)
         .where(eq(expenseAttachments.sourceId, sourceId))
         .get();
+      return row ? formatExpenseAttachment(row) : undefined;
+    }
     case "files":
       return db.select().from(files).where(eq(files.sourceId, sourceId)).get();
     case "items": {
@@ -4933,6 +5058,159 @@ function recurringTemplateMath(
     };
   }
   return null;
+}
+
+function recurringPricingSnapshot(math: ReturnType<typeof computeDocumentLinesAndTotals>) {
+  return {
+    subtotal: math.subtotal,
+    discountRate: math.discountRate,
+    discountAmount: math.discountAmount,
+    taxTotal: math.taxTotal,
+    totalAmount: math.totalAmount,
+    lines: math.lines.map((l) => ({
+      lineType: l.lineType,
+      name: l.name,
+      description: l.description,
+      qty: l.qty,
+      unitCost: l.unitCost,
+      lineSubtotal: l.lineSubtotal,
+      taxName1: l.taxName1,
+      taxRate1: l.taxRate1,
+      taxAmount1: l.taxAmount1,
+      taxName2: l.taxName2,
+      taxRate2: l.taxRate2,
+      taxAmount2: l.taxAmount2,
+      compoundedTax: l.compoundedTax,
+      lateFee: l.lateFee,
+      flatRate: l.flatRate,
+    })),
+  };
+}
+
+/**
+ * Whether an update body changes the billed lines, taxes, discounts, or totals of a recurring
+ * template, evaluated through the exact `computeDocumentLinesAndTotals` / `recurringTemplateMath`
+ * pricing pipeline used when saving and issuing invoices.
+ */
+export function recurringTemplatePricingChanged(
+  db: DatabaseClient,
+  resource: ResourceName,
+  existing: Record<string, unknown>,
+  rawBody: Body,
+): boolean {
+  let body: Body;
+  try {
+    const { body: normalizedBody } = normalizeVisibilityFields(rawBody);
+    body = linesJsonAlias(resource, unwrapBody(normalizedBody, resource));
+  } catch {
+    return true;
+  }
+
+  const baseCurrency = loadReportBusinessInfo(db).baseCurrency;
+  const existingCurrency = str(existing.currencyCode) ?? baseCurrency;
+  const nextCurrency = str(body.currencyCode ?? body.currency_code) ?? existingCurrency;
+  if (nextCurrency.toUpperCase() !== existingCurrency.toUpperCase()) return true;
+
+  const existingLines = Array.isArray(existing.linesJson)
+    ? (existing.linesJson as unknown[]).filter(isRecord)
+    : [];
+  const isCompound = compoundTaxes(db);
+  const existingDiscount = discountCopied(existing);
+  const beforeMath = computeDocumentLinesAndTotals(
+    { lines: existingLines, ...existingDiscount },
+    existingLines.length === 0 ? existing.amount : undefined,
+    isCompound,
+    false,
+    existingCurrency,
+  );
+
+  const description =
+    body.description !== undefined
+      ? str(body.description)
+      : (existing.description as string | null);
+  let updatedMath: ReturnType<typeof recurringTemplateMath>;
+  try {
+    updatedMath = recurringTemplateMath(db, existing, body, description);
+  } catch {
+    // Any pricing/line input that fails template math validation (e.g. re-pricing a taxed or
+    // multi-line template via amount, or invalid unit cost) is a pricing change attempt.
+    return true;
+  }
+
+  if (updatedMath) {
+    const afterDiscount =
+      updatedMath.discountValue !== undefined
+        ? {
+            discountValue: updatedMath.discountValue,
+            discountTotal: updatedMath.discountTotal,
+          }
+        : existingDiscount;
+    let afterMath: ReturnType<typeof computeDocumentLinesAndTotals>;
+    try {
+      afterMath = computeDocumentLinesAndTotals(
+        { lines: updatedMath.lines, ...afterDiscount },
+        undefined,
+        isCompound,
+        false,
+        nextCurrency,
+      );
+    } catch {
+      return true;
+    }
+    return (
+      JSON.stringify(recurringPricingSnapshot(beforeMath)) !==
+      JSON.stringify(recurringPricingSnapshot(afterMath))
+    );
+  }
+
+  // No lines/amount repricing ran; still check if any discount field was supplied with a new value.
+  const setsDiscount =
+    DISCOUNT_KEYS.some((k) => body[k] !== undefined) ||
+    body.discount !== undefined ||
+    body.discountTotal !== undefined ||
+    body.discount_total !== undefined ||
+    body.discountAmount !== undefined ||
+    body.discount_amount !== undefined;
+  if (setsDiscount) {
+    // Handle scalar `discount` or `discountAmount`/`discount_amount` aliases as well as standard keys.
+    const discountBody: Body = {
+      ...body,
+      lines: existingLines,
+      ...(typeof body.discount === "number" || typeof body.discount === "string"
+        ? { discountValue: body.discount }
+        : {}),
+      ...(body.discountAmount !== undefined || body.discount_amount !== undefined
+        ? { discountTotal: body.discountAmount ?? body.discount_amount }
+        : {}),
+    };
+    try {
+      const afterMath = computeDocumentLinesAndTotals(
+        discountBody,
+        existingLines.length === 0 ? existing.amount : undefined,
+        isCompound,
+        false,
+        nextCurrency,
+      );
+      if (
+        JSON.stringify(recurringPricingSnapshot(beforeMath)) !==
+        JSON.stringify(recurringPricingSnapshot(afterMath))
+      )
+        return true;
+    } catch {
+      return true;
+    }
+  }
+
+  const existingRaw = isRecord(existing.rawJson) ? existing.rawJson : {};
+  const nextDiscountType = body.discountType ?? body.discount_type;
+  if (
+    nextDiscountType !== undefined &&
+    String(nextDiscountType ?? "").toLowerCase() !==
+      String(existingRaw.discount_type ?? "percent").toLowerCase()
+  )
+    return true;
+
+  return false;
 }
 
 // ----------------------------------------------------------------------------
@@ -6316,6 +6594,8 @@ function billMoneyFromBody(
   const billScale = moneyScale(currency);
   const toMinor = (v: number) => toMinorAt(v, billScale);
   const fromMinor = (m: number) => fromMinorAt(m, billScale);
+  // Rate × Qty rounded once to what the currency keeps (whole yen for JPY), as an invoice line is.
+  const lineMinor = (qty: string, rate: string) => toMinor(lineAmountIn(qty, rate, currency));
   const allConfigured = uniqueTaxesByName(
     db
       .select({
@@ -6339,6 +6619,7 @@ function billMoneyFromBody(
       subtotalMinor,
       taxMinor,
       requested,
+      currency,
     );
     if ("choices" in picked)
       throw Object.assign(
@@ -6416,7 +6697,9 @@ function billMoneyFromBody(
     for (const [i, t] of taxes.entries()) {
       if (i === 1 && compounded) t.baseMinor = amountMinor + taxes[0].minor;
       const rate = t.percent ?? configuredRate(t.name);
-      t.minor = t.explicitMinor ?? (rate ? percentOfMinor(t.baseMinor, rate) : 0);
+      t.minor =
+        t.explicitMinor ??
+        (rate ? roundMinorToCurrency(percentOfMinor(t.baseMinor, rate), currency) : 0);
     }
     return { taxes, compounded };
   };
@@ -6434,10 +6717,13 @@ function billMoneyFromBody(
       const choices = first
         ? pool.filter((c) => c.name?.trim().toLowerCase() !== first!.toLowerCase())
         : pool;
-      const picked = pickBillTax(choices, t.baseMinor, t.minor, {
-        name: t.name,
-        percent: t.percent,
-      });
+      const picked = pickBillTax(
+        choices,
+        t.baseMinor,
+        t.minor,
+        { name: t.name, percent: t.percent },
+        currency,
+      );
       if ("choices" in picked)
         throw Object.assign(
           httpError(
@@ -6487,11 +6773,11 @@ function billMoneyFromBody(
         if (!Number.isFinite(q) || q < 0)
           throw httpError(400, `${label} quantity must be a number`);
         // The rate keeps up to UNIT_COST_DECIMALS (12.345 stays 12.345), the same rule the form and
-        // invoice lines use; only the line amount is rounded to the cent.
+        // invoice lines use; only the line amount is rounded.
         const r = present(rateIn) ? checkedRate(rateIn, `${label} rate`) : 0;
         quantity = String(q);
         unitCost = formatUnitCost(normalizeUnitCost(r));
-        amountMinor = lineAmountMinor(quantity, unitCost, billScale);
+        amountMinor = lineMinor(quantity, unitCost);
         if (amountMinor >= toMinor(MAX_RECORD_AMOUNT)) throw httpError(400, "Amount is too large");
       } else {
         const amountIn = l.amount ?? l.subtotal;
@@ -6599,7 +6885,7 @@ function billMoneyFromBody(
   const keepRate =
     prevQty !== null &&
     prevRate !== null &&
-    lineAmountMinor(prevQty, prevRate, billScale) === subtotalMinor;
+    lineMinor(prevQty, prevRate) === roundMinorToCurrency(subtotalMinor, currency);
   const lines = [
     {
       description: notes ?? category,
@@ -6976,7 +7262,7 @@ export function previewExpenseTotal(
   db: DatabaseClient,
   rawBody: Body,
 ): { total: number; currencyCode: string; date: string; vendor: string | null } | null {
-  const body = unwrapBody(rawBody);
+  const body = unwrapBody(rawBody, "expenses");
   const biz = loadReportBusinessInfo(db);
   if (body.amount === undefined || body.amount === null || body.amount === "") return null;
   const currencyCode = (
@@ -7273,27 +7559,43 @@ function checkedMarkup(value: unknown): string {
   return String(n);
 }
 
-/** A trimmed, non-empty expense category name that no other live category uses (case-insensitive). */
+/**
+ * A trimmed, non-empty expense category name that no other live sibling in the same group uses
+ * (case-insensitive). Same-name categories are allowed under different main categories or in
+ * different top-level groups (Operating Expenses vs Cost of Goods Sold, #1179), while
+ * Uncategorized Expenses stays unique across the whole business (#430, #687).
+ */
 function checkedCategoryName(
   db: DatabaseClient,
   value: unknown,
   selfSourceId: string | null,
+  scope: { parentSourceId: string | null; isCogs: boolean; checkUncategorized?: boolean },
 ): string {
   const name = String(value ?? "").trim();
   if (!name) throw httpError(400, "Enter a category name");
   if (name.length > 100) throw httpError(400, "Category names can be at most 100 characters");
+  const normalizedParent = scope.parentSourceId || null;
   const clash = db
-    .select({ sourceId: expenseCategories.sourceId })
+    .select({
+      sourceId: expenseCategories.sourceId,
+      parentSourceId: expenseCategories.parentSourceId,
+      isCogs: expenseCategories.isCogs,
+    })
     .from(expenseCategories)
     .where(
       sql`lower(trim(${expenseCategories.category})) = ${name.toLowerCase()} and coalesce(${expenseCategories.visibilityState}, 0) <> 1`,
     )
     .all()
-    .find((r) => r.sourceId !== selfSourceId);
+    .find((r) => {
+      if (r.sourceId === selfSourceId) return false;
+      const rowParent = r.parentSourceId || null;
+      if (normalizedParent !== null) return rowParent === normalizedParent;
+      return rowParent === null && Boolean(r.isCogs) === Boolean(scope.isCogs);
+    });
   if (clash) throw httpError(409, `A category named "${name}" already exists`);
   // One Uncategorized Expenses category (#430, #687): "Uncategorised", "uncategorized expense"…
   // would be a second one that pickers fold away and reports merge into the first.
-  if (isUncategorizedName(name)) {
+  if (scope.checkUncategorized !== false && isUncategorizedName(name)) {
     const other = db
       .select({
         sourceId: expenseCategories.sourceId,
@@ -7556,7 +7858,19 @@ function writeManualJournalEntry(db: DatabaseClient, sourceId: string, body: Bod
  * the client's own name and email and is left alone. Contacts keep their id when it matches a stored one.
  * Does nothing when `contacts` isn't an array, so updates that don't mention contacts keep them.
  */
-function syncSecondaryContacts(db: DatabaseClient, clientSourceId: string, contacts: unknown) {
+function normContactEmail(value: unknown): string {
+  return String(value ?? "")
+    .trim()
+    .toLowerCase();
+}
+
+function syncSecondaryContacts(
+  db: DatabaseClient,
+  clientSourceId: string,
+  contacts: unknown,
+  portalHolderAuthorized = true,
+  canLiftPortalRestriction = false,
+) {
   if (!Array.isArray(contacts)) return;
   const stored = db
     .select()
@@ -7568,7 +7882,14 @@ function syncSecondaryContacts(db: DatabaseClient, clientSourceId: string, conta
       ),
     )
     .all();
+  const storedById = new Map(stored.map((c) => [c.sourceId, c]));
   const storedIds = new Set(stored.map((c) => c.sourceId));
+  const restrictedEmails = new Set(
+    stored
+      .filter((c) => isRecord(c.rawJson) && c.rawJson.portalRestricted === true)
+      .map((c) => normContactEmail(c.email))
+      .filter(Boolean),
+  );
   db.delete(clientContacts)
     .where(
       and(
@@ -7585,7 +7906,24 @@ function syncSecondaryContacts(db: DatabaseClient, clientSourceId: string, conta
     if (!firstName && !lastName && !email) continue;
     const given = str(c.sourceId ?? c.id);
     const sourceId = given && storedIds.has(given) ? given : `contact-${crypto.randomUUID()}`;
+    const prev = given && storedIds.has(given) ? storedById.get(given) : undefined;
     storedIds.delete(sourceId);
+    const prevRaw = isRecord(prev?.rawJson) ? prev.rawJson : {};
+    const normalizedEmail = normContactEmail(email);
+    const emailChanged = !prev || normalizedEmail !== normContactEmail(prev.email);
+    const wasRestricted =
+      prevRaw.portalRestricted === true ||
+      (Boolean(normalizedEmail) && restrictedEmails.has(normalizedEmail));
+    const explicitLift = canLiftPortalRestriction && c.portalRestricted === false;
+    const portalRestricted = explicitLift
+      ? false
+      : wasRestricted
+        ? true
+        : portalHolderAuthorized
+          ? false
+          : emailChanged
+            ? Boolean(normalizedEmail)
+            : false;
     db.insert(clientContacts)
       .values({
         clientSourceId,
@@ -7596,7 +7934,13 @@ function syncSecondaryContacts(db: DatabaseClient, clientSourceId: string, conta
         phone: str(c.phone ?? c.busPhone),
         mobilePhone: str(c.mobilePhone ?? c.mobPhone),
         isPrimary: false,
-        rawJson: { userid: sourceId, fname: firstName, lname: lastName, email },
+        rawJson: {
+          userid: sourceId,
+          fname: firstName,
+          lname: lastName,
+          email,
+          ...(portalRestricted ? { portalRestricted: true } : {}),
+        },
       })
       .run();
   }
@@ -7632,7 +7976,7 @@ export function createTypedResource(
   rawBody: Body,
   options: ResourceWriteOptions = {},
 ) {
-  validateResourceBody(unwrapBody(rawBody));
+  validateResourceBody(unwrapBody(rawBody, resource));
   return inTransaction(db, () => {
     const created = createTypedResourceImpl(db, resource, rawBody, options);
     const createdId = str((created as Record<string, unknown> | undefined)?.sourceId);
@@ -7669,7 +8013,7 @@ function createTypedResourceImpl(
   rawBody: Body,
   options: ResourceWriteOptions,
 ) {
-  let body = linesJsonAlias(resource, unwrapBody(rawBody));
+  let body = linesJsonAlias(resource, unwrapBody(rawBody, resource));
   const actor = options.actor ?? null;
   const nowIso = new Date().toISOString();
   const nowFb = fbTimestamp();
@@ -7707,6 +8051,8 @@ function createTypedResourceImpl(
       }
 
       const zeroBal = [{ amount: moneyObj(0, currency) }];
+      const portalHolderAuthorized = options.portalHolderAuthorized !== false;
+      const portalRestricted = !portalHolderAuthorized && Boolean(normContactEmail(email));
       const rawJson = {
         id: numId,
         userid: numId,
@@ -7750,6 +8096,7 @@ function createTypedResourceImpl(
         draft_balance: [],
         grand_total_balance: zeroBal,
         ...clientTermsRaw(body),
+        ...(portalRestricted ? { portalRestricted: true } : {}),
       };
 
       db.insert(clients)
@@ -7811,12 +8158,19 @@ function createTypedResourceImpl(
             phone: str(busPhone),
             mobilePhone: str(mobPhone),
             isPrimary: true,
-            rawJson: { contactid: -1, userid: numId, fname: firstName, lname: lastName, email },
+            rawJson: {
+              contactid: -1,
+              userid: numId,
+              fname: firstName,
+              lname: lastName,
+              email,
+              ...(portalRestricted ? { portalRestricted: true } : {}),
+            },
           })
           .onConflictDoNothing()
           .run();
       }
-      syncSecondaryContacts(db, sourceId, body.contacts);
+      syncSecondaryContacts(db, sourceId, body.contacts, portalHolderAuthorized);
 
       return getResource(db, "clients", sourceId);
     }
@@ -8652,13 +9006,33 @@ function createTypedResourceImpl(
       // IDs are always generated server-side; client-supplied IDs are ignored.
       const sourceId = nextNumericSourceId(db, expenseCategories);
       const numId = Number(sourceId) || 0;
-      const category = checkedCategoryName(db, body.category ?? body.name ?? body.title, null);
+      const parentSourceId = str(body.parentSourceId ?? body.parentid);
+      const parentRow = parentSourceId
+        ? db
+            .select({ isCogs: expenseCategories.isCogs })
+            .from(expenseCategories)
+            .where(
+              and(
+                eq(expenseCategories.sourceId, parentSourceId),
+                sql`coalesce(${expenseCategories.visibilityState}, 0) <> 1`,
+              ),
+            )
+            .get()
+        : undefined;
+      const isCogs =
+        (body.isCogs ?? body.is_cogs) !== undefined
+          ? Boolean(body.isCogs ?? body.is_cogs)
+          : Boolean(parentRow?.isCogs ?? false);
+      const category = checkedCategoryName(db, body.category ?? body.name ?? body.title, null, {
+        parentSourceId,
+        isCogs,
+      });
       const rawJson = {
         id: numId,
         categoryid: numId,
         category,
-        parentid: body.parentSourceId ? Number(body.parentSourceId) : null,
-        is_cogs: Boolean(body.isCogs ?? body.is_cogs ?? false),
+        parentid: parentSourceId ? Number(parentSourceId) || parentSourceId : null,
+        is_cogs: isCogs,
         is_editable: true,
         transaction_posted: false,
         created_at: nowFb,
@@ -8676,10 +9050,10 @@ function createTypedResourceImpl(
           sourceId,
           category,
           accountSourceId: accountSourceId ?? null,
-          parentSourceId: str(body.parentSourceId ?? body.parentid),
+          parentSourceId,
           createdAt: nowFb,
           updatedAt: nowFb,
-          isCogs: Boolean(body.isCogs ?? body.is_cogs ?? false),
+          isCogs,
           isEditable: true,
           transactionPosted: false,
           visibilityState: 0,
@@ -9581,7 +9955,10 @@ function createTypedResourceImpl(
           nextDate,
           frequency,
           occurrences: Number(body.occurrences ?? 0),
-          totalOccurrences: Number(body.totalOccurrences ?? 0),
+          totalOccurrences: Math.min(
+            MAX_TOTAL_OCCURRENCES,
+            Math.max(0, Math.round(num(body.totalOccurrences ?? 0))),
+          ),
           // Drafts unless the caller asks: a new template never emails a client by default.
           sendEmail: isOn(body.sendEmail),
           includePdf: Boolean(body.includePdf ?? true),
@@ -9615,6 +9992,7 @@ function createTypedResourceImpl(
       if (!(num(amountVal) > 0)) throw httpError(400, "Retainer fee must be greater than zero");
       const startDate = str(body.startDate ?? body.start_date) ?? today;
       const nextIssueDate = str(body.nextIssueDate ?? body.next_issue_date) ?? startDate;
+      assertRecentScheduleStart(nextIssueDate, today);
       const rawJson = {
         id: sourceId,
         client_source_id: clientSourceId,
@@ -9785,6 +10163,8 @@ function createTypedResourceImpl(
       const lastName = str(body.lastName ?? body.lname);
       const email = str(body.email);
       if (!firstName && !lastName && !email) throw new Error("A contact needs a name or an email");
+      const portalHolderAuthorized = options.portalHolderAuthorized !== false;
+      const portalRestricted = !portalHolderAuthorized && Boolean(normContactEmail(email));
       db.insert(clientContacts)
         .values({
           clientSourceId,
@@ -9795,10 +10175,16 @@ function createTypedResourceImpl(
           phone: str(body.phone ?? body.busPhone),
           mobilePhone: str(body.mobilePhone ?? body.mobPhone),
           isPrimary: Boolean(body.isPrimary),
-          rawJson: { userid: sourceId, fname: firstName, lname: lastName, email },
+          rawJson: {
+            userid: sourceId,
+            fname: firstName,
+            lname: lastName,
+            email,
+            ...(portalRestricted ? { portalRestricted: true } : {}),
+          },
         })
         .run();
-      return getResource(db, "clientContacts", sourceId);
+      return getResource(db, "clientContacts", sourceId, { clientSourceId });
     }
 
     default:
@@ -9847,11 +10233,13 @@ export function updateTypedResource(
   resource: ResourceName,
   sourceId: string,
   rawBody: Body,
+  lookup?: ResourceLookupOptions,
+  options: ResourceWriteOptions = {},
 ) {
-  validateResourceBody(unwrapBody(rawBody));
+  validateResourceBody(unwrapBody(rawBody, resource));
   return inTransaction(db, () => {
     const tracked = resource === "items" ? itemTracksInventory(db, sourceId) : false;
-    const updated = updateTypedResourceImpl(db, resource, sourceId, rawBody);
+    const updated = updateTypedResourceImpl(db, resource, sourceId, rawBody, lookup, options);
     afterInventoryWrite(
       db,
       resource,
@@ -9902,13 +10290,17 @@ function updateTypedResourceImpl(
   resource: ResourceName,
   sourceId: string,
   rawBody: Body,
+  lookup?: ResourceLookupOptions,
+  options: ResourceWriteOptions = {},
 ) {
-  const existing = getResource(db, resource, sourceId) as Record<string, unknown> | undefined;
+  const existing = getResource(db, resource, sourceId, lookup) as
+    | Record<string, unknown>
+    | undefined;
   if (!existing) return null;
 
   const { body: normalizedBody, visibilityState: requestedVis } =
     normalizeVisibilityFields(rawBody);
-  let body = linesJsonAlias(resource, unwrapBody(normalizedBody));
+  let body = linesJsonAlias(resource, unwrapBody(normalizedBody, resource));
   assertRecordUpdatable(db, resource, sourceId, existing, body);
   if (requestedVis === 2) assertDocumentNotDeleted(db, resource, sourceId, "archive");
   const nowFb = fbTimestamp();
@@ -9998,7 +10390,21 @@ function updateTypedResourceImpl(
         body,
         writingStoredAmounts() ? false : (currencyCode ?? baseCurrency),
       );
-      const nextRaw = {
+      const portalHolderAuthorized = options.portalHolderAuthorized !== false;
+      const canLiftPortalRestriction = options.canLiftPortalRestriction === true;
+      const emailChanged = normContactEmail(email) !== normContactEmail(existing.email);
+      const wasRestricted = prevRaw.portalRestricted === true;
+      const explicitLift = canLiftPortalRestriction && body.portalRestricted === false;
+      const portalRestricted = explicitLift
+        ? false
+        : wasRestricted
+          ? true
+          : portalHolderAuthorized
+            ? false
+            : emailChanged
+              ? Boolean(normContactEmail(email))
+              : false;
+      const nextRaw: Record<string, unknown> = {
         ...prevRaw,
         ...(clientReminders !== undefined ? { late_reminders: clientReminders ?? [] } : {}),
         ...(clientLateFee !== undefined ? { late_fee: clientLateFee } : {}),
@@ -10024,6 +10430,8 @@ function updateTypedResourceImpl(
         vis_state: visibilityState ?? 0,
         updated: nowFb,
       };
+      if (portalRestricted) nextRaw.portalRestricted = true;
+      else delete nextRaw.portalRestricted;
 
       db.update(clients)
         .set({
@@ -10052,7 +10460,30 @@ function updateTypedResourceImpl(
         })
         .where(eq(clients.sourceId, sourceId))
         .run();
-      syncSecondaryContacts(db, sourceId, body.contacts);
+      if (explicitLift) {
+        const primary = db
+          .select()
+          .from(clientContacts)
+          .where(
+            and(eq(clientContacts.clientSourceId, sourceId), eq(clientContacts.isPrimary, true)),
+          )
+          .get();
+        if (primary && isRecord(primary.rawJson) && primary.rawJson.portalRestricted === true) {
+          const updatedPrimaryRaw = { ...primary.rawJson };
+          delete updatedPrimaryRaw.portalRestricted;
+          db.update(clientContacts)
+            .set({ rawJson: updatedPrimaryRaw })
+            .where(eq(clientContacts.id, primary.id))
+            .run();
+        }
+      }
+      syncSecondaryContacts(
+        db,
+        sourceId,
+        body.contacts,
+        portalHolderAuthorized,
+        canLiftPortalRestriction,
+      );
       // Their drafts follow the new details; sent documents keep what they were issued with.
       readdressClientDrafts(db, sourceId);
       // Turning reminders on or off for a client covers their unpaid invoices too (FreshBooks). A
@@ -11231,31 +11662,50 @@ function updateTypedResourceImpl(
 
     case "expenseCategories": {
       // Rename, hide (visibilityState 2) or show again (0). Deleting goes through DELETE.
-      const category =
-        (body.category ?? body.name ?? body.title) !== undefined
-          ? checkedCategoryName(db, body.category ?? body.name ?? body.title, sourceId)
-          : (existing.category as string | null);
       const visibilityState =
         requestedVis !== undefined
           ? requestedVis
           : ((existing.visibilityState as number | null) ?? 0);
       if (![0, 2].includes(visibilityState))
         throw httpError(400, "visibilityState must be 0 (shown) or 2 (hidden)");
+      const parentProvided = body.parentSourceId !== undefined || body.parentid !== undefined;
+      const parentSourceId = parentProvided
+        ? str(body.parentSourceId ?? body.parentid)
+        : ((existing.parentSourceId as string | null) ?? null);
+      if (parentSourceId && parentSourceId === sourceId)
+        throw httpError(400, "A category cannot be its own parent");
       const isCogs =
         (body.isCogs ?? body.is_cogs) !== undefined
           ? Boolean(body.isCogs ?? body.is_cogs)
           : Boolean(existing.isCogs);
+      const nameProvided = (body.category ?? body.name ?? body.title) !== undefined;
+      const scopeChanged =
+        parentSourceId !== ((existing.parentSourceId as string | null) ?? null) ||
+        isCogs !== Boolean(existing.isCogs);
+      const category =
+        nameProvided || scopeChanged
+          ? checkedCategoryName(
+              db,
+              nameProvided ? (body.category ?? body.name ?? body.title) : existing.category,
+              sourceId,
+              { parentSourceId, isCogs, checkUncategorized: nameProvided },
+            )
+          : (existing.category as string | null);
       const accountSourceId = mappedAccountFromBody(db, body, "expense");
       db.update(expenseCategories)
         .set({
           category,
           visibilityState,
           isCogs,
+          ...(parentProvided ? { parentSourceId } : {}),
           ...(accountSourceId !== undefined ? { accountSourceId } : {}),
           updatedAt: nowFb,
           rawJson: {
             ...prevRaw,
             category,
+            ...(parentProvided
+              ? { parentid: parentSourceId ? Number(parentSourceId) || parentSourceId : null }
+              : {}),
             is_cogs: isCogs,
             vis_state: visibilityState,
             updated_at: nowFb,
@@ -12499,7 +12949,7 @@ function updateTypedResourceImpl(
         body.autoBill !== undefined ? isOn(body.autoBill) : (existing.autoBill as boolean | null);
       const totalOccurrences =
         body.totalOccurrences !== undefined
-          ? Math.max(0, Math.round(num(body.totalOccurrences)))
+          ? Math.min(MAX_TOTAL_OCCURRENCES, Math.max(0, Math.round(num(body.totalOccurrences))))
           : (existing.totalOccurrences as number | null);
       const dueOffsetDays =
         body.dueOffsetDays !== undefined
@@ -12586,6 +13036,8 @@ function updateTypedResourceImpl(
       const frequency = pick(["frequency"], existing.frequency);
       const startDate = pick(["startDate", "start_date"], existing.startDate);
       const nextIssueDate = pick(["nextIssueDate", "next_issue_date"], existing.nextIssueDate);
+      if (nextIssueDate && nextIssueDate !== existing.nextIssueDate)
+        assertRecentScheduleStart(nextIssueDate, businessToday(loadReportBusinessInfo(db)));
       const hoursBudget = pick(
         ["hoursBudget", "hours_budget", "monthlyHours"],
         existing.hoursBudget,
@@ -12792,6 +13244,7 @@ function updateTypedResourceImpl(
 
     case "clientContacts": {
       // A contact's client and primary flag stay as they are: the primary contact is the client itself.
+      const rowId = Number(existing.id);
       const pick = (keys: string[], current: unknown) => {
         const key = keys.find((k) => body[k] !== undefined);
         return key ? str(body[key]) : ((current as string | null) ?? null);
@@ -12800,6 +13253,28 @@ function updateTypedResourceImpl(
       const lastName = pick(["lastName", "lname"], existing.lastName);
       const email = pick(["email"], existing.email);
       if (!firstName && !lastName && !email) throw new Error("A contact needs a name or an email");
+      const portalHolderAuthorized = options.portalHolderAuthorized !== false;
+      const canLiftPortalRestriction = options.canLiftPortalRestriction === true;
+      const emailChanged = normContactEmail(email) !== normContactEmail(existing.email);
+      const wasRestricted = prevRaw.portalRestricted === true;
+      const explicitLift = canLiftPortalRestriction && body.portalRestricted === false;
+      const portalRestricted = explicitLift
+        ? false
+        : wasRestricted
+          ? true
+          : portalHolderAuthorized
+            ? false
+            : emailChanged
+              ? Boolean(normContactEmail(email))
+              : false;
+      const nextRaw: Record<string, unknown> = {
+        ...prevRaw,
+        fname: firstName,
+        lname: lastName,
+        email,
+      };
+      if (portalRestricted) nextRaw.portalRestricted = true;
+      else delete nextRaw.portalRestricted;
       db.update(clientContacts)
         .set({
           firstName,
@@ -12807,11 +13282,11 @@ function updateTypedResourceImpl(
           email,
           phone: pick(["phone", "busPhone"], existing.phone),
           mobilePhone: pick(["mobilePhone", "mobPhone"], existing.mobilePhone),
-          rawJson: { ...prevRaw, fname: firstName, lname: lastName, email },
+          rawJson: nextRaw,
         })
-        .where(eq(clientContacts.sourceId, sourceId))
+        .where(and(eq(clientContacts.id, rowId), eq(clientContacts.sourceId, sourceId)))
         .run();
-      return getResource(db, "clientContacts", sourceId);
+      return db.select().from(clientContacts).where(eq(clientContacts.id, rowId)).get();
     }
 
     default:
@@ -12976,17 +13451,29 @@ function rematchRestoredExpense(db: DatabaseClient, expenseSourceId: string) {
 }
 
 /** Transactional entry point: every statement of the write commits or rolls back together. */
-export function deleteTypedResource(db: DatabaseClient, resource: ResourceName, sourceId: string) {
+export function deleteTypedResource(
+  db: DatabaseClient,
+  resource: ResourceName,
+  sourceId: string,
+  lookup?: ResourceLookupOptions,
+) {
   return inTransaction(db, () => {
-    const res = deleteTypedResourceImpl(db, resource, sourceId);
+    const res = deleteTypedResourceImpl(db, resource, sourceId, lookup);
     afterInventoryWrite(db, resource, sourceId);
     afterRecurringWrite(db, resource, sourceId);
     return res;
   });
 }
 
-function deleteTypedResourceImpl(db: DatabaseClient, resource: ResourceName, sourceId: string) {
-  const existing = getResource(db, resource, sourceId) as Record<string, unknown> | undefined;
+function deleteTypedResourceImpl(
+  db: DatabaseClient,
+  resource: ResourceName,
+  sourceId: string,
+  lookup?: ResourceLookupOptions,
+) {
+  const existing = getResource(db, resource, sourceId, lookup) as
+    | Record<string, unknown>
+    | undefined;
   assertRecordDeletable(db, resource, sourceId);
   const nowFb = fbTimestamp();
 
@@ -13285,9 +13772,14 @@ function deleteTypedResourceImpl(db: DatabaseClient, resource: ResourceName, sou
             .run()
         : db.delete(journalEntryAccounts).where(eq(journalEntryAccounts.sourceId, sourceId)).run();
     }
-    case "clientContacts":
-      // Contacts have no archive state: deleting one removes it, as in FreshBooks.
-      return db.delete(clientContacts).where(eq(clientContacts.sourceId, sourceId)).run();
+    case "clientContacts": {
+      // Contacts have no archive state: deleting one removes only that resolved row, as in FreshBooks.
+      if (!existing) return { changes: 0 };
+      return db
+        .delete(clientContacts)
+        .where(eq(clientContacts.id, Number(existing.id)))
+        .run();
+    }
     default:
       return db
         .update(businessResources)
@@ -13365,6 +13857,7 @@ function generateInvoiceFromTime(
   sourceId: string,
   body: Body,
   today: string,
+  canSeeClient?: ((clientSourceId: string | null) => boolean) | null,
 ): ActionResult {
   const format = timeInvoiceFormat(body.format);
   if (!format)
@@ -13385,7 +13878,7 @@ function generateInvoiceFromTime(
   const range = timeInvoiceRange(body);
   if (typeof range === "string") return { ok: false, error: range };
   const projectSet = Array.isArray(body.projectSourceIds)
-    ? new Set((body.projectSourceIds as unknown[]).map((v) => (v == null ? "" : String(v))))
+    ? new Set((body.projectSourceIds as unknown[]).map((v) => (v == null ? "" : String(v).trim())))
     : null;
   const rates = timeRateResolver(db);
   const clientOf = (te: { clientSourceId: string | null; projectSourceId: string | null }) =>
@@ -13406,6 +13899,7 @@ function generateInvoiceFromTime(
       : allTe.filter(
           (t) =>
             billable(t) &&
+            (!canSeeClient || canSeeClient(clientOf(t))) &&
             (!clientFilter || clientOf(t) === clientFilter) &&
             (!projectFilter || t.projectSourceId === projectFilter) &&
             (!projectSet || projectSet.has(t.projectSourceId ?? "")) &&
@@ -13444,6 +13938,7 @@ function generateInvoiceFromTime(
   // their price too, as one invoiced from its own page does (#242).
   if (targetIds.length === 0 && !projectFilter && (clientFilter || projectSet) && !unbilledLine) {
     for (const p of flatProjectsWithoutTime(db)) {
+      if (canSeeClient && !canSeeClient(p.clientSourceId)) continue;
       if (clientFilter && p.clientSourceId !== clientFilter) continue;
       if (projectSet && !projectSet.has(p.sourceId)) continue;
       flatIds.add(p.sourceId);
@@ -13479,6 +13974,8 @@ function generateInvoiceFromTime(
     };
   }
   const clientSourceId = Array.from(clientIds)[0] ?? null;
+  if (clientSourceId && canSeeClient && !canSeeClient(clientSourceId))
+    throw httpError(404, "Client not found");
   const client = clientSourceId
     ? db.select().from(clients).where(eq(clients.sourceId, clientSourceId)).get()
     : undefined;
@@ -14334,7 +14831,7 @@ function assertCreditDatedBy(
  * really came in through Stripe or PayPal is still recorded whatever the invoice's state.
  */
 export function assertInvoiceTakesPayments(db: DatabaseClient, rawBody: Body): void {
-  const body = unwrapBody(rawBody);
+  const body = unwrapBody(rawBody, "payments");
   const invoiceSourceId = str(body.invoiceSourceId ?? body.invoiceid);
   if (!invoiceSourceId) return;
   const inv = db.select().from(invoices).where(eq(invoices.sourceId, invoiceSourceId)).get();
@@ -14399,6 +14896,8 @@ function resolvePaymentLinks(
   if (input.creditNoteSourceId && (!cn || (cn.visibilityState ?? 0) === 1))
     throw httpError(404, "Credit note not found");
   if (cn) {
+    if (invRow && (cn.clientSourceId ?? null) !== (invRow.clientSourceId ?? null))
+      throw httpError(409, "That credit belongs to another client");
     if (cn.clientSourceId && clientSourceId && cn.clientSourceId !== clientSourceId)
       throw httpError(409, "That credit belongs to another client");
     const cnCurrency = (cn.currencyCode || baseCurrency).toUpperCase();
@@ -14927,7 +15426,7 @@ function executeSyncResourceAction(
       const copyBody = { ...orig };
       delete copyBody.id;
       delete copyBody.sourceId;
-      const dup = createTypedResource(db, resource, copyBody) as Record<string, unknown>;
+      const dup = createTypedResource(db, resource, copyBody, options) as Record<string, unknown>;
       return { ok: true, data: dup, sourceId: String(dup?.sourceId ?? "") };
     }
 
@@ -15095,6 +15594,8 @@ function executeSyncResourceAction(
         .get();
       if (!cn || (cn.visibilityState ?? 0) === 1)
         return { ok: false, error: "Credit note not found" };
+      if (!inv.clientSourceId || !cn.clientSourceId || inv.clientSourceId !== cn.clientSourceId)
+        throw httpError(409, "That credit belongs to another client");
       // The same checks as recording the payment directly (#231): the invoice's client, their credit.
       const links = resolvePaymentLinks(
         db,
@@ -15525,7 +16026,7 @@ function executeSyncResourceAction(
       // Retainers are invoiced by src/server/recurring/retainers.ts (the action op routes them there).
       if (resource === "retainers")
         return { ok: false, error: "Retainers are invoiced through the retainer action." };
-      return generateInvoiceFromTime(db, resource, sourceId, body, today);
+      return generateInvoiceFromTime(db, resource, sourceId, body, today, options.canSeeClient);
     }
 
     case "link_bill":
@@ -15537,6 +16038,11 @@ function executeSyncResourceAction(
       const exp = db.select().from(expenses).where(eq(expenses.sourceId, sourceId)).get();
       if (!exp) return { ok: false, error: "Expense not found" };
       const shouldArchive = Boolean(body.archive ?? body.resolution === "archive");
+      // Archiving a deleted expense brings it back into the books, as archive does above.
+      if (shouldArchive && Number(exp.visibilityState ?? 0) === 1) {
+        const problem = expensePaidAsBillProblem(db, exp as unknown as Record<string, unknown>);
+        if (problem) return { ok: false, error: problem };
+      }
       const raw: Record<string, unknown> = isRecord(exp.rawJson)
         ? { ...exp.rawJson, isduplicate: false }
         : { isduplicate: false };

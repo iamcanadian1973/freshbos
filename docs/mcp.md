@@ -47,7 +47,7 @@ Claude connects to your server from Anthropic's infrastructure, so your Freshbos
 
 That's it. The connector then works in Claude Desktop and the Claude mobile apps too (connectors are added on the web). You'll find the connection under **AI Assistants → Connected apps**, where you can disconnect it at any time.
 
-**Several businesses:** each business has its own MCP endpoint. Your first business uses `/api/mcp` (not `/api/mcp/<its id>`, which answers 404), and another business uses `/api/mcp/<business id>`. The sign-in screen names the business you're connecting. Add one connector per business. **AI Assistants** shows each business's address. A connector's sign-in works only for the business it was added for.
+**Several businesses:** each business has its own MCP endpoint. Your first business uses `/api/mcp` (not `/api/mcp/<its id>`, which answers 404), and another business uses `/api/mcp/<business id>`. Each OAuth approval grants access to one specific business at a time, named on the sign-in screen; add one connector per business. You can review connected apps per business under **Settings → AI Assistants**. Disconnecting an app in one business leaves your other businesses connected, and reconnecting it to that business later requires approving it again.
 
 Claude Code can sign in the same way: `claude mcp add --transport http freshbos https://your-freshbos.workers.dev/api/mcp`, then run `/mcp` in Claude Code and choose **Authenticate**.
 
@@ -82,7 +82,7 @@ Sign-in for MCP clients uses [Better Auth](https://www.better-auth.com)'s OAuth 
 ### Permissions & Safeguards
 
 - **RBAC inheritance**: Every token, and every app connected with OAuth, belongs to the team member who created or approved it and enforces the same role and module permissions as the web UI and REST API.
-- **Read-only tokens**: Write tools are hidden from `tools/list` and blocked at execution time if invoked directly.
+- **Read-only tokens**: Write tools are hidden from `tools/list` and blocked at execution time if invoked directly. They never get a client's share link either (the link lets anyone act as the client): the share-link routes refuse them, comments come without `shareUrl`, and document links are removed from sent email bodies.
 - **Blocked tables**: Identity, credential, session, and raw settings tables (`users`, `memberships`, `businessSettings`, etc.) are never accessible via MCP.
 - **Token management**: Personal access tokens cannot mint or revoke other tokens, approve OAuth requests or manage connected apps; that only works from a signed-in browser session.
 - **Connected apps**: Disconnecting an app in **AI Assistants** revokes its tokens at once. Removing a team member disconnects their apps. Backups leave connected apps out, so apps connect again after a restore.
