@@ -225,7 +225,8 @@ function canSeeNotificationEmail(ctx: OpContext, row: Record<string, unknown>): 
     (modules as Record<string, boolean | undefined>)[module] === true;
   if ("module" in access)
     return allows(access.module) || (access.orModule ? allows(access.orModule) : false);
-  // A client's comment: on a project, an estimate or an invoice.
+  // A client's comment: on a project, an estimate or an invoice. They can share a number, so
+  // without the saved kind the member needs every one that has it.
   const docId = String(row.entitySourceId ?? row.entity_source_id ?? "");
   if (!docId) return false;
   const on = (table: typeof projects | typeof estimates | typeof invoices) =>
@@ -236,10 +237,14 @@ function canSeeNotificationEmail(ctx: OpContext, row: Record<string, unknown>): 
         .where(eq(table.sourceId, docId))
         .get(),
     );
-  if (on(projects)) return allows("projects");
-  if (on(estimates)) return allows("estimates");
-  if (on(invoices)) return allows("invoices");
-  return false;
+  const fits = (
+    [
+      ["project", "projects", projects],
+      ["estimate", "estimates", estimates],
+      ["invoice", "invoices", invoices],
+    ] as const
+  ).filter(([kind, , table]) => (!raw.document_type || raw.document_type === kind) && on(table));
+  return fits.length > 0 && fits.every(([, module]) => allows(module));
 }
 
 /**

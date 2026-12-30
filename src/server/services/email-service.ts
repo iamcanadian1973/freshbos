@@ -51,6 +51,8 @@ export type SendEmailInput = {
   attachPdf?: boolean;
   /** What the email is, when it isn't the document itself (e.g. "reminder"); stored as `type`. */
   kind?: string | null;
+  /** The kind of document a comment notice is about; stored as `document_type`. */
+  documentType?: string | null;
   /** Files attached to the invoice or estimate, sent along with the email (FreshBooks parity). */
   fileAttachments?: FileAttachment[];
   /** Client statements: the period to cover (YYYY-MM-DD). */
@@ -1254,6 +1256,7 @@ export async function sendEmail(db: DatabaseClient, input: SendEmailInput) {
     entity_type: entityType,
     entity_source_id: entitySourceId,
     ...(str(input.kind) ? { type: str(input.kind) } : {}),
+    ...(str(input.documentType) ? { document_type: str(input.documentType) } : {}),
     from_email: transportConfig.from,
     provider: transport.provider,
     to_email: toEmail,

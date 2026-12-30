@@ -1214,7 +1214,7 @@ function commentMessages(ctx: Context, p: Record<string, unknown>): QueuedEmail[
     const setting = kind === "estimate" ? "estimateComment" : "clientComment";
     return toOwners(ctx, setting, `comment:${comment.sourceId}`, push, (owner) => ({
       kind: "client_comment",
-      entityType: "notification",
+      entityType: `notification:${kind}`,
       entitySourceId: doc.sourceId,
       clientSourceId: doc.clientSourceId,
       subject: `${who} commented on ${kind} ${number}`,
@@ -1856,7 +1856,7 @@ function projectCommentMessages(
       push,
       (owner) => ({
         kind: "client_comment",
-        entityType: "notification",
+        entityType: "notification:project",
         entitySourceId: project.sourceId,
         clientSourceId: project.clientSourceId,
         subject: `${who} posted in project ${title}`,
@@ -2723,13 +2723,16 @@ export async function deliverNotificationEmails(
       try {
         // Share links go into the email but not into Sent Emails.
         const links = resolveShareLinks(db, row.body, row);
+        // A comment notice waits as "notification:<kind of document>".
+        const [entityType, documentType] = row.entityType?.split(":") ?? [];
         const sent = await sendEmail(db, {
           toEmail: row.toEmail,
           subject: row.subject,
           body: links.sent,
           storedBody: links.stored,
           clientSourceId: row.clientSourceId,
-          entityType: row.entityType,
+          entityType,
+          documentType,
           entitySourceId: row.entitySourceId,
           // The kind picks the template's Reply-To (src/server/services/email-service.ts).
           kind: row.kind,

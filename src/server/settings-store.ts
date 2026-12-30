@@ -423,7 +423,7 @@ export function writeSettingsSection(db: DatabaseClient, section: string, body: 
         .trim()
         .toLowerCase() || "smtp";
     const before = isRecord(current.emails) ? current.emails.provider : undefined;
-    const newKey = typeof body.apiKey === "string" && body.apiKey.length > 0;
+    const newKey = typeof body.apiKey === "string" && body.apiKey.trim().length > 0;
     if (providerOf(body.provider) !== providerOf(before) && !newKey) delete nextSection.apiKey;
   }
   // The SMTP password belongs to the server and user it was entered for: changing the host, port or
@@ -437,7 +437,7 @@ export function writeSettingsSection(db: DatabaseClient, section: string, body: 
     const changed = (["smtpHost", "smtpPort", "smtpUser"] as const).some(
       (k) => body[k] !== undefined && norm(body[k]) !== norm(before[k]),
     );
-    const newPass = typeof body.smtpPass === "string" && body.smtpPass.length > 0;
+    const newPass = typeof body.smtpPass === "string" && body.smtpPass.trim().length > 0;
     if (changed && !newPass) delete nextSection.smtpPass;
   }
 
