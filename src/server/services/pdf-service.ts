@@ -448,7 +448,7 @@ function rawLineTaxPercent(l: Record<string, unknown>, slot: 1 | 2): number {
   return num(l[`taxPercent${slot}`] ?? l[`taxRate${slot}`] ?? l[`taxAmount${slot}`]);
 }
 
-function findInvoice(db: DatabaseClient, id: string) {
+export function findInvoice(db: DatabaseClient, id: string) {
   return (
     db.select().from(invoices).where(eq(invoices.sourceId, id)).get() ??
     db.select().from(invoices).where(eq(invoices.invoiceNumber, id)).get() ??
@@ -456,7 +456,7 @@ function findInvoice(db: DatabaseClient, id: string) {
   );
 }
 
-function findEstimate(db: DatabaseClient, id: string) {
+export function findEstimate(db: DatabaseClient, id: string) {
   return (
     db.select().from(estimates).where(eq(estimates.sourceId, id)).get() ??
     db.select().from(estimates).where(eq(estimates.estimateNumber, id)).get() ??
@@ -2063,16 +2063,25 @@ function wrapPdfText(text: string, maxWidthPt: number, fontSize: number, bold = 
   );
 }
 
+/** Upper bounds so very long text cannot accumulate unbounded lines or pages in memory. */
+const MAX_PDF_LINE_CHARS = 500;
+const MAX_PDF_WRAP_LINES = 5_000;
+const MAX_PDF_PAGES = 200;
+
+/** Grapheme segmenter: stateless, so one is shared. */
+const GRAPHEMES = new Intl.Segmenter();
+
 /** A word in pieces that fit `maxWidthPt`, broken anywhere and without hyphens, like the page's `overflow-wrap: anywhere`. */
 function breakPdfWord(word: string, maxWidthPt: number, fontSize: number, bold: boolean) {
   const out: string[] = [];
   let piece = "";
   let width = 0;
   // By grapheme, so an accented letter is never split from its accent; summed, so a long word stays linear.
-  for (const { segment } of new Intl.Segmenter().segment(word)) {
+  for (const { segment } of GRAPHEMES.segment(word)) {
     const w = pdfTextWidth(segment, fontSize, bold);
-    if (piece && width + w > maxWidthPt) {
+    if (piece && (width + w > maxWidthPt || piece.length + segment.length > MAX_PDF_LINE_CHARS)) {
       out.push(piece);
+      if (out.length >= MAX_PDF_WRAP_LINES) return out;
       piece = "";
       width = 0;
     }
@@ -2110,30 +2119,61 @@ function wrapPdfLabel(text: string, maxWidthPt: number, fontSize: number): strin
   );
 }
 
-function wrapPdfWords(text: string, maxWidthPt: number, fontSize: number, bold: boolean): string[] {
+export function wrapPdfWords(
+  text: string,
+  maxWidthPt: number,
+  fontSize: number,
+  bold: boolean,
+): string[] {
   const rawLines = (text || "").split(/\r?\n/);
   const result: string[] = [];
+  const spaceWidth = pdfTextWidth(" ", fontSize, bold);
   for (const rawLine of rawLines) {
+    if (result.length >= MAX_PDF_WRAP_LINES) break;
     const trimmed = rawLine.trim();
     if (!trimmed) {
       result.push("");
       continue;
     }
+    const shaped = isShapedLine(trimmed);
     const lines: string[] = [];
     let current = "";
+    let currentWidth = 0;
     for (const word of trimmed.split(/\s+/)) {
+      if (result.length + lines.length >= MAX_PDF_WRAP_LINES) break;
       // Thai words follow each other without a space, and a line may end between any two.
       for (const [i, piece] of splitThaiWords(word).entries()) {
-        const candidate = current ? `${current}${i === 0 ? " " : ""}${piece}` : piece;
-        if (pdfTextWidth(candidate, fontSize, bold) <= maxWidthPt || !current) {
-          current = candidate;
-        } else {
-          lines.push(current);
+        if (result.length + lines.length >= MAX_PDF_WRAP_LINES) break;
+        const sep = current && i === 0 ? " " : "";
+        if (!current) {
           current = piece;
+          currentWidth = shaped ? 0 : pdfTextWidth(piece, fontSize, bold);
+          continue;
+        }
+        const exceedsChars = current.length + sep.length + piece.length > MAX_PDF_LINE_CHARS;
+        if (shaped) {
+          const candidate = `${current}${sep}${piece}`;
+          if (!exceedsChars && pdfTextWidth(candidate, fontSize, bold) <= maxWidthPt) {
+            current = candidate;
+          } else {
+            lines.push(current);
+            current = piece;
+          }
+        } else {
+          const pieceWidth = pdfTextWidth(piece, fontSize, bold);
+          const nextWidth = currentWidth + (sep ? spaceWidth : 0) + pieceWidth;
+          if (!exceedsChars && nextWidth <= maxWidthPt) {
+            current = `${current}${sep}${piece}`;
+            currentWidth = nextWidth;
+          } else {
+            lines.push(current);
+            current = piece;
+            currentWidth = pieceWidth;
+          }
         }
       }
     }
-    if (current) lines.push(current);
+    if (current && result.length + lines.length < MAX_PDF_WRAP_LINES) lines.push(current);
     result.push(...(shapedFonts().size > 0 ? keepParagraphDirection(lines) : lines));
   }
   return result.length > 0 ? result : [""];
@@ -2325,7 +2365,14 @@ class PdfDocumentBuilder {
     x: number,
     opts: { fontSize: number; color: [number, number, number]; lineHeight: number },
   ) {
+    let drawn = 0;
+    const startPages = this.pages.length;
     for (const line of lines) {
+      if (drawn >= MAX_PDF_WRAP_LINES) break;
+      // One paragraph (a note, terms, a description) fills at most MAX_PDF_PAGES pages; the
+      // document's other parts (line items, totals) are never cut.
+      if (this.currentY - opts.lineHeight < 64 && this.pages.length - startPages >= MAX_PDF_PAGES)
+        break;
       this.ensureSpace(opts.lineHeight);
       if (line)
         this.drawText(line, x, this.currentY, {
@@ -2334,6 +2381,7 @@ class PdfDocumentBuilder {
           maxWidth: this.pageWidth - 48 - x,
         });
       this.currentY -= opts.lineHeight;
+      drawn += 1;
     }
   }
 
@@ -2482,7 +2530,7 @@ class PdfDocumentBuilder {
       const total = this.pages.length;
       this.pages.forEach((cmds, i) => {
         const label = R.t("pageOf", { page: i + 1, total });
-        const x = 564 - pdfTextWidth(label, 8);
+        const x = this.pageWidth - 48 - pdfTextWidth(label, 8);
         cmds.push(
           `/Artifact <</Type /Pagination /Subtype /Footer>> BDC BT /F1 8.0 Tf 0.392 0.455 0.545 rg ${x.toFixed(2)} 36.00 Td ${this.encodeText(label, false)} Tj ET EMC`,
         );
@@ -4259,6 +4307,9 @@ function renderReportPdfBuffer(db: DatabaseClient, report: ReportPdfInput): Buff
   const widths = natural.map((w) => w * size + PAD);
   const spare = usable - widths.reduce((a, b) => a + b, 0);
   if (spare > 0) widths[0] += spare;
+  // Still too wide at the smallest size (seven-figure amounts in every month): the label column,
+  // whose names are cut to fit anyway, gives up the difference so the last columns stay on the page.
+  else widths[0] = Math.max(widths[0] + spare, Math.min(widths[0], 8 * size + PAD));
   const xs: number[] = [];
   widths.reduce((x, w, i) => ((xs[i] = x), x + w), left);
   const lineH = Math.max(10, size * 1.75);

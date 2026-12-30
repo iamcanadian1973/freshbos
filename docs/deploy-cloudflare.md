@@ -94,6 +94,11 @@ repositories that use `cf`: add `SETTINGS_ENCRYPTION_KEY` and `SETUP_TOKEN`
 afterwards in the dashboard (Worker → Settings → Variables and Secrets).
 Everything below about configuration, custom domains and backups still applies.
 
+So that updates reach the database straight away instead of within 5 minutes, change
+the deploy command (Worker → Settings → Build) to
+`npx cf deploy --prebuilt --durable-objects-code-update-mode immediate`. See
+[Right after an update](updating.md#right-after-an-update).
+
 ## First deploy (CLI)
 
 ```sh
@@ -230,7 +235,7 @@ done (`pnpm exec cf workers secrets delete ADMIN_SEED_TOKEN`). Treat everything 
 
 ## Backups
 
-**From the app (owners):** **Settings → Backups** has three things, each behind
+**From the app (owners):** **Settings → Backups** has four things, each behind
 your password again (and, if two-factor is on, a code from your authenticator app
 or one of your backup codes, which is then used up):
 

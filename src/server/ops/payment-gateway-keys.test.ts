@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { readSettings, writeSettingsSection } from "../settings-store";
 import { getPayPalStatus } from "./public-shared";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
+import { UpdateSectionInput } from "./settings";
 
 type TestApp = ReturnType<typeof createTestApp>;
 const apps: TestApp[] = [];
@@ -137,6 +138,72 @@ describe("Settings → Payments gateway keys", () => {
       paypalClientSecret: "paypal-secret-owner",
     });
     expect(payments(t).paypalSandbox).not.toBe(true);
+  });
+
+  it("stay when a blank one is only spaces", async () => {
+    const t = await setUp();
+    const keys = {
+      stripeSecretKey: "sk_test_owner0001",
+      stripeWebhookSecret: "whsec_owner0001",
+      paypalClientSecret: "paypal-secret-owner",
+    };
+    const saved = await t.request("PUT", "/api/settings/payments", {
+      ...keys,
+      password: TEST_OWNER.password,
+    });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+    t.setCookie(await inviteAdmin(t));
+    const res = await t.request("PUT", "/api/settings/payments", {
+      stripeSecretKey: "  ",
+      stripeWebhookSecret: " ",
+      paypalClientSecret: "\t",
+    });
+    expect(res.status).toBe(200);
+    expect(payments(t)).toMatchObject(keys);
+  });
+
+  it("can't be wiped with a list, nor the sending setup", async () => {
+    const t = await setUp();
+    const saved = await t.request("PUT", "/api/settings/payments", {
+      stripeSecretKey: "sk_test_owner0001",
+      paypalClientSecret: "paypal-secret-owner",
+      password: TEST_OWNER.password,
+    });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+    const admin = await inviteAdmin(t);
+    const mail = await t.request("PUT", "/api/settings/emails", {
+      provider: "resend",
+      apiKey: "re_owner_key",
+      smtpFrom: "billing@example.com",
+      password: TEST_OWNER.password,
+    });
+    expect(mail.status, JSON.stringify(mail.json)).toBe(200);
+    const before = readSettings(t.db);
+    t.setCookie(admin);
+    for (const section of ["payments", "emails", "ai"])
+      expect((await t.request("PUT", `/api/settings/${section}`, [])).status, section).toBe(400);
+    expect(UpdateSectionInput.safeParse({ section: "payments", body: [] }).success).toBe(false);
+    expect(readSettings(t.db)).toEqual(before);
+  });
+
+  it("PayPal's sandbox is judged as it's read: only what reads as off needs the password", async () => {
+    const t = await setUp();
+    const on = await t.request("PUT", "/api/settings/payments", {
+      paypalSandbox: true,
+      password: TEST_OWNER.password,
+    });
+    expect(on.status, JSON.stringify(on.json)).toBe(200);
+    t.setCookie(await inviteAdmin(t));
+    // DFS: our rule (HQ 6656) reads "true" and 1 as test mode on, so they pass and change nothing.
+    for (const [paypalSandbox, status] of [
+      ["false", 403],
+      ["true", 200],
+      [1, 200],
+    ] as const) {
+      const res = await t.request("PUT", "/api/settings/payments", { paypalSandbox });
+      expect(res.status, String(paypalSandbox)).toBe(status);
+      expect(payments(t).paypalSandbox).toBe(true);
+    }
   });
 
   it("asks the owner for the two-factor code when two-factor is on", async () => {

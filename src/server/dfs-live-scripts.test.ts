@@ -29,7 +29,7 @@ const answer = (body: string, code = 200) => `${body}\n${code}`;
 const health = (version: string, commit: string) =>
   answer(JSON.stringify({ ok: true, runtime: "worker", version, commit }));
 const OLD = health("0.2.0", "fdc4684");
-const NEW = health("0.8.18", "abcdef0");
+const NEW = health("0.8.25", "abcdef0");
 const UNDONE = health("0.2.0", "undo684");
 const BROKEN = answer(JSON.stringify({ recovery: true, ok: false }), 503);
 const NOTHING = "NO ANSWER";
@@ -44,7 +44,7 @@ function sandbox() {
     mkdirSync(dir, { recursive: true });
   for (const name of readdirSync(SOURCE))
     copyFileSync(path.join(SOURCE, name), path.join(scripts, name));
-  writeFileSync(path.join(root, "code/package.json"), '{"version":"0.8.18"}');
+  writeFileSync(path.join(root, "code/package.json"), '{"version":"0.8.25"}');
   writeFileSync(path.join(root, "merge.ts"), "AND name NOT LIKE '_cf_%'");
   writeFileSync(path.join(root, "subjects"), "PayPal stays in test mode (HQ 6656) (#12)\n");
   const fake = (name: string, body: string) => {
@@ -76,7 +76,10 @@ exit 0`,
 echo "$* commit=\${WORKERS_CI_COMMIT_SHA:-} account=\${CLOUDFLARE_ACCOUNT_ID:-}" >> "$root/pnpm.log"
 case "$*" in
   install*) exit \${FAKE_INSTALL:-0} ;;
-  "exec cf deploy --dry-run") exit \${FAKE_DRY_RUN:-0} ;;
+  "exec cf deploy --dry-run")
+    made=.cloudflare/output/v1/workers/default; mkdir -p "$made"
+    echo "{\\"workersDev\\":\${FAKE_WORKERS_DEV:-false},\\"previewUrls\\":false}" > "$made/worker.config.json"
+    exit \${FAKE_DRY_RUN:-0} ;;
   "run deploy") exit \${FAKE_DEPLOY:-0} ;;
   "exec cf r2 objects get "*) f="$root/bucket/$6"; [ -f "$f" ] || exit 1; cat "$f" ;;
 esac
@@ -225,6 +228,7 @@ describe("live.sh update", () => {
     ["no input at all", { input: "" }],
     ["a failed install", { input: go, env: { FAKE_INSTALL: "1" } }],
     ["a failed build check", { input: go, env: { FAKE_DRY_RUN: "1" } }],
+    ["a failed address check", { input: go, env: { FAKE_WORKERS_DEV: "true" } }],
     ["a commit that is not on main", { input: go, env: { FAKE_NOT_ON_MAIN: "1" } }],
     ["a recovery page before it starts", { input: go, answers: [BROKEN] }],
     ["an unknown version before it starts", { input: go, answers: [health("9.9.9", "1234567")] }],
@@ -267,6 +271,31 @@ describe("live.sh update", () => {
     expect(r.out).toContain("DONE.");
   });
 
+  it.each(["0.8.9", "0.8.18", "0.8.24", "0.8.25-beta", "0.9", ""])(
+    "refuses version '%s' before it builds",
+    (version) => {
+      const box = sandbox();
+      backupFolder(box.root);
+      writeFileSync(path.join(box.root, "code/package.json"), JSON.stringify({ version }));
+      const r = box.run("live.sh", ["update", SHA], { input: go });
+      expect(r.out).toContain("Only 0.8.25 or newer can go live.");
+      expect(r.out.match(/^Next:.*$/gm)).toHaveLength(1);
+      expect(r.calls).toBe("");
+      expect(r.code).toBe(1);
+    },
+  );
+
+  it.each(["0.8.25", "0.10.0", "1.0.0"])("accepts version %s", (version) => {
+    const box = sandbox();
+    backupFolder(box.root);
+    writeFileSync(path.join(box.root, "code/package.json"), JSON.stringify({ version }));
+    const r = box.run("live.sh", ["update", SHA], {
+      answers: [OLD, health(version, "abcdef0")],
+      input: go,
+    });
+    expect(r.out).toContain("DONE.");
+  });
+
   it("refuses a short commit", () => {
     const r = sandbox().run("live.sh", ["update", "abcdef0"], { input: go });
     expect(r.out).toContain("40-character");
@@ -293,6 +322,13 @@ describe("live.sh undo", () => {
     expect(r.code).toBe(0);
   });
 
+  it("stops without deploying when the undo build fails the address check", () => {
+    const r = undo({ answers: [NEW], input: "UNDO\n", env: { FAKE_WORKERS_DEV: "true" } });
+    expect(r.out).toContain("STOP: the address check failed.");
+    expect(r.calls).not.toContain("run deploy");
+    expect(r.code).toBe(1);
+  });
+
   it("does nothing when the old version is already live", () => {
     const r = undo({ answers: [OLD], input: "UNDO\n" });
     expect(r.out).toContain("Nothing to undo");
@@ -315,6 +351,42 @@ describe("live.sh undo", () => {
     const r = undo({ answers: [BROKEN, BROKEN], input: "UNDO\n", env: { FAKE_DEPLOY: "1" } });
     expect(r.out).toContain("The undo is not showing");
     expect(r.code).toBe(1);
+  });
+});
+
+// We use one address (HQ 8582): the check reads the deploy setup a build made.
+describe("check-address.mjs", () => {
+  const off = { workersDev: false, previewUrls: false };
+  /** Runs the check in an empty folder holding these made-up Workers; null is one with no file. */
+  function check(workers: (string | object | null)[]) {
+    const root = mkdtempSync(path.join(tmpdir(), "dfs-address-"));
+    temp.push(root);
+    workers.forEach((made, i) => {
+      const folder = path.join(root, `.cloudflare/output/v1/workers/w${i}`);
+      mkdirSync(folder, { recursive: true });
+      if (made !== null)
+        writeFileSync(
+          path.join(folder, "worker.config.json"),
+          typeof made === "string" ? made : JSON.stringify(made),
+        );
+    });
+    return spawnSync("node", [path.join(SOURCE, "check-address.mjs")], { cwd: root }).status;
+  }
+
+  it("passes when both settings are exactly false", () => {
+    expect(check([off])).toBe(0);
+  });
+
+  it.each([
+    ["one is true", [{ ...off, previewUrls: true }]],
+    ["one is missing", [{ workersDev: false }]],
+    ["one is the text false", [{ ...off, workersDev: "false" }]],
+    ["a second Worker has it on", [off, { ...off, workersDev: true }]],
+    ["there is no file", [null]],
+    ["there is no Worker", []],
+    ["the file is unreadable", ["{"]],
+  ])("fails when %s", (_name, workers) => {
+    expect(check(workers)).toBe(1);
   });
 });
 

@@ -15,6 +15,7 @@ import {
   Bell,
   BookOpen,
   CheckCheck,
+  ChevronDown,
   ChevronRight,
   Clock,
   CreditCard,
@@ -45,6 +46,7 @@ import { OffsiteBackupBanner } from "./OffsiteBackupBanner";
 import { useToast } from "./toast";
 import { FloatingTimer, openFloatingTimer } from "./kit/FloatingTimer";
 import { LogoMark } from "./Logo";
+import { DailyLimitNotice } from "./daily-limit-notice";
 import { NoAccessScreen } from "./route-status";
 import { ApiError, apiGet, apiSend, errorMessage, useExpenses, useResourceList } from "../lib/api";
 import { useBusinessProfile } from "../lib/business";
@@ -147,7 +149,12 @@ const UTILITY_NAV: NavEntry[] = [
   { label: "Apps", to: "/apps", moduleKey: "apps" },
   { label: "Team Members", to: "/team-members", moduleKey: "teamMembers" },
   { label: "Items and Services", to: "/items", moduleKey: "itemsAndServices" },
-  { label: "Bank Connections", to: "/banking", moduleKey: "banking" },
+  {
+    label: "Bank Connections",
+    to: "/banking",
+    moduleKey: "banking",
+    notActiveUnder: ["/banking/reconcile"],
+  },
   {
     label: "Settings",
     to: "/settings",
@@ -237,20 +244,36 @@ function AuthGate({ pathname }: { pathname: string }) {
   }
 
   if (!state) {
-    // Recovery mode (the database couldn't start after an update): every API call answers 503.
+    // Recovery mode (the database couldn't start): every API call answers 503.
     const body =
-      session.error instanceof ApiError ? (session.error.body as { recovery?: boolean }) : null;
+      session.error instanceof ApiError
+        ? (session.error.body as {
+            recovery?: boolean;
+            updateFailed?: boolean;
+            dailyLimit?: boolean;
+          })
+        : null;
     if (body?.recovery) {
       return (
         <div className="auth-page">
           <div className="auth-card">
-            <h1 className="auth-title">{APP_NAME} couldn't start after an update</h1>
-            <p className="muted">
-              The database couldn't be updated. The owner can restore it to before the update.
-            </p>
-            <a className="btn primary" href="/recovery">
-              Go to recovery
-            </a>
+            {body.dailyLimit ? (
+              <DailyLimitNotice onRetry={() => session.retry()} />
+            ) : (
+              <>
+                <h1 className="auth-title">
+                  {APP_NAME} couldn't start{body.updateFailed ? " after an update" : ""}
+                </h1>
+                <p className="muted">
+                  {body.updateFailed
+                    ? "The database couldn't be updated. The owner can restore it to before the update."
+                    : "The owner can see what went wrong and try again."}
+                </p>
+                <a className="btn primary" href="/recovery">
+                  Go to recovery
+                </a>
+              </>
+            )}
           </div>
         </div>
       );
@@ -854,18 +877,26 @@ function NavGroup({
   const selfActive =
     (pathname === entry.to || (entry.to !== "/" && pathname.startsWith(`${entry.to}/`))) &&
     !entry.notActiveUnder?.some((p) => pathname === p || pathname.startsWith(`${p}/`));
-  const [manualOpen, setManualOpen] = useState(false);
+  const inSection = selfActive || childActive;
+  // What the arrow last chose. Without a choice, a section is open while you are in it.
+  const [arrowOpen, setArrowOpen] = useState<boolean>();
+  // Only "open" outlasts coming in or leaving: going to a closed section's page opens it.
+  useEffect(() => setArrowOpen((open) => open || undefined), [inSection]);
 
   const hasChildren = Boolean(entry.children && entry.children.length > 0);
-  const isExpanded = hasChildren && (selfActive || childActive || manualOpen);
+  const isExpanded = hasChildren && (arrowOpen ?? inSection);
   const Icon = entry.icon;
 
   return (
     <div className={`nav-group ${isExpanded ? "group-open" : ""}`}>
       <div style={{ position: "relative" }}>
+        {/* exact: the router's own "active" lights every parent path (Bank Connections on Bank
+            Reconciliation, Settings on AI Assistants); selfActive and childActive decide instead. */}
         <Link
           to={entry.to}
-          className={`nav-item ${isUtility ? "nav-item--utility" : ""} ${selfActive || childActive ? "active" : ""}`}
+          activeOptions={{ exact: true }}
+          aria-current={selfActive ? "page" : undefined}
+          className={`nav-item ${isUtility ? "nav-item--utility" : ""} ${inSection ? "active" : ""}`}
         >
           {Icon ? <Icon size={18} /> : null}
           <span>{label}</span>
@@ -877,22 +908,31 @@ function NavGroup({
             className="nav-chev-btn"
             aria-label={`${isExpanded ? "Collapse" : "Expand"} ${label}`}
             aria-expanded={isExpanded}
-            onClick={() => setManualOpen((v) => !v)}
+            onClick={() => setArrowOpen(!isExpanded)}
           >
-            <ChevronRight className={`chev ${isExpanded ? "open" : ""}`} size={15} />
+            <ChevronDown className={`chev ${isExpanded ? "open" : ""}`} size={15} />
           </button>
         ) : null}
       </div>
-      {entry.children && isExpanded && (
-        <div className="nav-sub">
-          {entry.children.map((c) => {
-            const isChildCurrent = pathname === c.to || pathname.startsWith(`${c.to}/`);
-            return (
-              <Link key={c.to} to={c.to} className={`nav-item ${isChildCurrent ? "active" : ""}`}>
-                {c.label}
-              </Link>
-            );
-          })}
+      {entry.children && hasChildren && (
+        // inert from the first moment: visibility only hides the links once they have slid shut.
+        <div className="nav-sub-slide" inert={!isExpanded}>
+          <div className="nav-sub">
+            {entry.children.map((c) => {
+              const isChildCurrent = pathname === c.to || pathname.startsWith(`${c.to}/`);
+              return (
+                <Link
+                  key={c.to}
+                  to={c.to}
+                  activeOptions={{ exact: true }}
+                  aria-current={isChildCurrent ? "page" : undefined}
+                  className={`nav-item ${isChildCurrent ? "active" : ""}`}
+                >
+                  {c.label}
+                </Link>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

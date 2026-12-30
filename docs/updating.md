@@ -10,11 +10,11 @@ Freshbos ships as numbered releases (`v0.1.0`, `v0.2.0`, ...) on [GitHub Release
 
 **Database changes are automatic.** Migrations run inside the Durable Object the first time the new version starts. There is nothing to run by hand. Just before they run, Freshbos saves a [restore point](#restore-points). To keep your own copy too, download a backup from **Settings → Backups** first (or `pnpm run backup`, see [deploy-cloudflare.md](deploy-cloudflare.md#backups)).
 
-**Update from the banner.** The banner reads "Freshbos 0.8.8 is ready." with an **Update** button. When the app knows which GitHub repository it was built from, Update opens two steps, each opening GitHub in a new tab: **Get the update ready** opens **Actions → Update Freshbos**, where you click **Run workflow**, then **Run workflow** again, and give it about a minute; **Install it** opens your copy's open **Update Freshbos** pull request, where you click **Merge pull request**. Run the workflow first even when a pull request is open: on its own it runs only on Mondays, so the open one may carry an older release. The app finds the repository from the build (GitHub Actions, or the `origin` remote in Workers Builds). If Update opens this page instead, set the `FRESHBOS_REPOSITORY` variable to `your-name/your-repo`. The Worker never holds a GitHub token, so the update itself still happens on GitHub. If you deploy from the command line, merging doesn't deploy: follow [If you deployed with the CLI](#if-you-deployed-with-the-cli). When the daily security check above has found a security fix in the new release, the banner says **Security update** (so it needs email or push notifications set up, as the check does). Close the banner to hide it until the next release. The security emails list the same two steps.
+**Update from the banner.** The banner reads "Freshbos 0.8.8 is ready." with an **Update** button. When the app knows which GitHub repository it was built from, Update opens two steps, each opening GitHub in a new tab: **Get the update ready** opens **Actions → Update Freshbos**, where you click **Run workflow**, then **Run workflow** again, and give it about a minute; **Install it** opens your copy's open workflow-authored **Update Freshbos** pull request (or you can open one directly from your repository's `freshbos-update` branch if Actions isn't allowed to open pull requests). Before clicking **Merge pull request**, verify the pull request comes from your own repository's `freshbos-update` branch. Run the workflow first even when a pull request is open: on its own it runs only on Mondays, so the open one may carry an older release. The app finds the repository from the build (GitHub Actions, or the `origin` remote in Workers Builds). If Update opens this page instead, set the `FRESHBOS_REPOSITORY` variable to `your-name/your-repo`. The Worker never holds a GitHub token, so the update itself still happens on GitHub. If you deploy from the command line, merging doesn't deploy: follow [If you deployed with the CLI](#if-you-deployed-with-the-cli). When the daily security check above has found a security fix in the new release, the banner says **Security update** (so it needs email or push notifications set up, as the check does). Close the banner to hide it until the next release. The security emails list the same two steps.
 
 ## If you used the Deploy to Cloudflare button
 
-Your copy of the repository has an **Update Freshbos** GitHub Action. Every Monday it brings in the latest release and opens a pull request. Merge it and Workers Builds deploys the update. Run it any time from **Actions → Update Freshbos → Run workflow**.
+Your copy of the repository has an **Update Freshbos** GitHub Action. Every Monday it brings in the latest release and opens a pull request from your repository's `freshbos-update` branch. Verify the pull request comes from your own repository's `freshbos-update` branch, then merge it and Workers Builds deploys the update. Run it any time from **Actions → Update Freshbos → Run workflow**.
 
 - If the Action can't open pull requests, it opens an issue with a link instead. To fix that, turn on **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**.
 - If the update conflicts with changes you made, or changes GitHub workflow files, it opens an issue asking you to update by hand:
@@ -33,7 +33,18 @@ pnpm install
 pnpm run deploy
 ```
 
+`pnpm run deploy` also restarts the database on the new version straight away (see [Right after an update](#right-after-an-update)).
+
 `npm run update:freshbos` updates to the latest release. To follow every commit on `main` instead, run it with `FRESHBOS_UPSTREAM_BRANCH=main`.
+
+## Right after an update
+
+The books live in a Durable Object. By default, Cloudflare lets a busy one [keep running its old code for up to 5 minutes](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/) after a deploy, while the web app is already new. Until it switches, new features can fail and security fixes in the database aren't active yet. The app says the update is finishing.
+
+- **`pnpm run deploy`** passes `--durable-objects-code-update-mode immediate`, so the database switches straight away. Work under way is interrupted, and background jobs continue on the new version.
+- **Workers Builds (Deploy button copies)** that deploy with `npx cf deploy --prebuilt` don't. To switch straight away there too, change the deploy command under the Worker → **Settings → Build** to `npx cf deploy --prebuilt --durable-objects-code-update-mode immediate`.
+
+To check, open `/api/health`: `version` is the database's and `worker.version` the web app's. When they match, the update is done. If they still differ after 5 minutes, [open an issue](https://github.com/wesbos/freshbos/issues).
 
 ## Restore points
 
@@ -68,9 +79,11 @@ Each migration runs in its own transaction, so a migration that throws undoes it
 3. Roll the Worker back to the version before the update (dashboard → **Deployments**). The older version starts on the restored database. A different version (the rollback, or a later fixed release) ignores the marker.
 4. Please [open an issue](https://github.com/wesbos/freshbos/issues) with the error, without any of your data.
 
-When an update's migrations have all run, its restore point is marked completed. If start-up fails later with the database up to date (no migrations pending), it isn't a failed update: `/recovery` shows the error but offers no restore point, since restoring wouldn't fix it. If it started after a deploy, roll the Worker back to the previous version (dashboard → **Deployments**) and [open an issue](https://github.com/wesbos/freshbos/issues) with the error. Earlier restore points are still in **Settings → Backups** once the site starts again.
+When an update's migrations have all run, its restore point is marked completed. If start-up fails later with the database up to date (no migrations pending), it isn't a failed update: `/recovery` shows the error and a **Try again** button, but offers no restore point, since restoring wouldn't fix it. If it started after a deploy, roll the Worker back to the previous version (dashboard → **Deployments**) and [open an issue](https://github.com/wesbos/freshbos/issues) with the error. Earlier restore points are still in **Settings → Backups** once the site starts again.
 
 Without an R2 bucket there's no marker: the restore happens when the database next restarts, so roll the Worker back straight after. **Try the update again instead** (shown after a restore) removes that business's marker and restarts it.
+
+**On the Workers Free plan**, Cloudflare stops the database once the day's [reads or writes](https://developers.cloudflare.com/durable-objects/platform/pricing/) are used up, which a large FreshBooks import can do. Freshbos then says so, with the time the limit resets (00:00 UTC). Nothing needs restoring, and no code is needed: open it again after that time, or sooner if you move to the Workers Paid plan.
 
 ## Moving from Wrangler to the cf CLI (one time)
 
@@ -82,7 +95,7 @@ Freshbos now uses the [`cf` CLI](https://developers.cloudflare.com/cf/) and `clo
   2. Keep a copy of your `wrangler.jsonc` (`cp wrangler.jsonc ../my-wrangler.jsonc`). Then put the original back and commit it. `<old>` is the first commit in the update's `Applying Freshbos changes <old>..<new>` line: `curl -fsSL https://github.com/wesbos/freshbos/raw/<old>/wrangler.jsonc -o wrangler.jsonc && git commit -am "Restore the original wrangler.jsonc"`.
   3. Run `npm run update:freshbos` again. It applies now.
   4. Copy your names from `../my-wrangler.jsonc` into `cloudflare.config.ts` as described above, then commit and push.
-- **Deploy button copies:** this update changes GitHub workflow files, so the Update Freshbos Action asks you to update by hand once (see above). Workers Builds keeps the commands it was set up with. The build and deploy defaults (`npm run build`, `npm run deploy`) now run `cf`; the preview command for other branches (`npx wrangler preview` by default) doesn't, so change it to `npx cf previews deploy` under the Worker → **Settings → Build**. While you're there, set the build and deploy commands to `npx cf build` and `npx cf deploy --prebuilt`, as in a new copy, so deploys don't build twice.
+- **Deploy button copies:** this update changes GitHub workflow files, so the Update Freshbos Action asks you to update by hand once (see above). Workers Builds keeps the commands it was set up with. The build and deploy defaults (`npm run build`, `npm run deploy`) now run `cf`; the preview command for other branches (`npx wrangler preview` by default) doesn't, so change it to `npx cf previews deploy` under the Worker → **Settings → Build**. While you're there, set the build command to `npx cf build` and the deploy command to `npx cf deploy --prebuilt --durable-objects-code-update-mode immediate`, so deploys don't build twice and [the database switches straight away](#right-after-an-update).
 - **CLI deploys:** `cf` has its own login. Run `pnpm exec cf auth login` once before `pnpm run deploy`.
 - **pnpm:** Freshbos now uses pnpm instead of npm. [Install pnpm](https://pnpm.io/installation) (on Node 22 and 24, `corepack enable` does it), then run `pnpm install`. Workers Builds picks pnpm up from `pnpm-lock.yaml`.
 - **Local development:** local data moves from `.wrangler/state/` to `.cloudflare/state/`. To keep it, run `mkdir -p .cloudflare && mv .wrangler/state .cloudflare/state` before the first `pnpm run dev`.
